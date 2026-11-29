@@ -112,10 +112,22 @@ VM, the signed service starts, an unreleased campaign returns `0`, and stopping/
 service preserves its activation time, choice count, reminder and eligibility. The gate returns
 `0` while the service is stopped. These checks do not establish the remaining acceptance gates.
 
-No companion dialog has been launched and no new harmless-target Intune app has been created or
-assigned. Real choices, reboot/offline persistence, cloud waiting status and actual Intune
-reevaluation/install latency remain pending. Earlier legacy-script pilot evidence must not be
-treated as companion acceptance.
+The harmless target is assigned Required only to the verified one-device pilot group. Saved
+portal assignment readback matches; actual signed Intune requirement execution returns `0`,
+and cloud device status is Not applicable because the script requirement is not met. Endpoint
+observations extend 21 minutes beyond initial requirement execution with no installation,
+consumed choice or reporting error. The 26-checkpoint journal began five minutes after evaluation
+and contains a four-minute RPC gap; this is not continuous telemetry. Firewall-only prerequisite
+checks preserve the gate and budget, including a separate Ready positive control and verified
+independent timed cleanup. Actual offline Intune reevaluation is still unproven.
+
+The first coordinated UI attempt did not establish a visible dialog and incorrectly recorded
+a dismissal without consuming a choice. Both native dialog structures now use the Win32
+one-byte packing, checked by a layout-only self-test. Failed native HRESULTs throw before a
+choice request, so a rendering failure cannot become a saved dismissal. Local and native ARM64
+layout checks pass; real rendering remains unverified. The recorded backoff is preserved.
+Real choices, reboot persistence, actual Intune reevaluation/install latency and final detection
+remain pending. Earlier legacy-script pilot evidence must not be treated as companion acceptance.
 
 The reduced-user native probe now passes own-session status, SYSTEM-only gate denial, protected
 directory write denial, invalid-action rejection and unchanged count/reminder/eligibility.
