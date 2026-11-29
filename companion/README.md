@@ -106,7 +106,7 @@ review and additional acceptance before enabling a new capability version.
 ## Current validation status
 
 The portable logic suite and the native ARM64 logic suite each passed 27 checks. The complete
-patched application check passed 6,505 tests, including Help and compiler checks. On the isolated
+patched application check passed 6,733 tests, including Help and compiler checks. On the isolated
 VM, the signed service starts, an unreleased campaign returns `0`, and stopping/restarting the
 service preserves its activation time, choice count, reminder and eligibility. The gate returns
 `0` while the service is stopped. These checks do not establish the remaining acceptance gates.
