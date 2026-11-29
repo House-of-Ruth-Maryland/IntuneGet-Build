@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add opt-in timed reminders for staff postponement. When the paired workflow is verified, Ask when needed can offer Install now, Remind me in an hour, and Tomorrow at 9 a.m. local time if the saved day, date and count limits allow. Only those reminder choices count. The next time is kept on that computer for that package across retries and restarts. Waiting returns Retry and does not mark the app installed. The control stays hidden and packaging rejects the option until `HRM_TIMED_SNOOZE_CAPABILITY=timed-snooze-v1`. Defaults are unchanged. A Windows pilot is still required; no live install was run.
+- Keep timed reminders inactive pending a supported install handoff. The Windows pilot verified saved choices and limits but found that repeated Retry exits eventually become an Intune failure during a long snooze. Add an isolated Windows companion prototype with signed user UI, a protected service ledger and a read-only prerequisite gate, so real target installs can remain silent. Native reporting, security and release-to-install latency still require pilot evidence. The server, hosted workflow and production feature switches do not activate this prototype; the existing draft reminder control stays hidden and defaults are unchanged.
 
 - Item 105: Deployments, Reports and Home's deployment statistics open on All in tenant, so staff
   who have not deployed anything themselves see the tenant's deployments instead of an empty
