@@ -75,14 +75,9 @@ public static class Platform
         if(!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(),out uint actual) || actual==0 || actual!=ServiceProcessId())
             throw new InvalidDataException("Pipe server is not the installed service");
         string expected=Path.GetFullPath(Path.Combine(InstallRoot,"Snooze.Host.exe"));
-        IntPtr process=OpenProcess(0x1000,false,actual);if(process==IntPtr.Zero)throw new InvalidDataException("Cannot inspect service process");
-        try
-        {
-            var path=new StringBuilder(32768);uint length=(uint)path.Capacity;
-            if(!QueryFullProcessImageName(process,0,path,ref length) || !string.Equals(expected,Path.GetFullPath(path.ToString()),StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Unexpected service executable");
-        }
-        finally{CloseHandle(process);}
+        // Standard users cannot necessarily open a SYSTEM process. SCM is the authority:
+        // its running own-process PID must match the pipe PID, and its protected configuration
+        // must name this exact LocalSystem executable/command. No process ACL is loosened.
         VerifyAuthenticode(expected,ReadTrust().Thumbprint);
     }
     public static void VerifyAuthenticode(string path,string thumbprint)
@@ -109,8 +104,25 @@ public static class Platform
         IntPtr scm=OpenSCManager(null,null,1);if(scm==IntPtr.Zero)return 0;
         try
         {
-            IntPtr service=OpenService(scm,ServiceName,4);if(service==IntPtr.Zero)return 0;
-            try{return QueryServiceStatusEx(service,0,out var status,(uint)Marshal.SizeOf<ServiceStatusProcess>(),out _)?status.ProcessId:0;}
+            IntPtr service=OpenService(scm,ServiceName,5);if(service==IntPtr.Zero)return 0;
+            try
+            {
+                if(!QueryServiceStatusEx(service,0,out var status,(uint)Marshal.SizeOf<ServiceStatusProcess>(),out _) ||
+                    status.Type!=0x10 || status.State!=4)return 0;
+                _=QueryServiceConfig(service,IntPtr.Zero,0,out uint needed);
+                if(needed<Marshal.SizeOf<ServiceConfig>() || needed>8192)return 0;
+                IntPtr buffer=Marshal.AllocHGlobal((int)needed);
+                try
+                {
+                    if(!QueryServiceConfig(service,buffer,needed,out _))return 0;
+                    var config=Marshal.PtrToStructure<ServiceConfig>(buffer);
+                    string expected="\""+Path.GetFullPath(Path.Combine(InstallRoot,"Snooze.Host.exe"))+"\" --service";
+                    if(config.Type!=0x10 || !string.Equals(Marshal.PtrToStringUni(config.BinaryPath),expected,StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(Marshal.PtrToStringUni(config.Account),"LocalSystem",StringComparison.OrdinalIgnoreCase))return 0;
+                    return status.ProcessId;
+                }
+                finally{Marshal.FreeHGlobal(buffer);}
+            }
             finally{CloseServiceHandle(service);}
         }
         finally{CloseServiceHandle(scm);}
@@ -128,7 +140,7 @@ public static class Platform
                 try
                 {
                     using var id=new WindowsIdentity(token);
-                    var logon=id.Groups?.Select(g=>g.Value).SingleOrDefault(g=>g.StartsWith("S-1-5-5-",StringComparison.Ordinal));
+                    var logon=LogonSid(id);
                     if(id.User is not null && logon is not null)rows.Add(new SessionIdentity(s.SessionId,id.User.Value,logon));
                 }
                 finally{CloseHandle(token);}
@@ -142,8 +154,26 @@ public static class Platform
         if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(),out uint pid))return false;
         if(Process.GetProcessById((int)pid).SessionId!=session.Id)return false;
         bool valid=false;
-        pipe.RunAsClient(()=>{using var caller=WindowsIdentity.GetCurrent(true);valid=caller?.User?.Value==session.UserSid && caller.Groups?.Any(g=>g.Value==session.LogonSid)==true;});
+        pipe.RunAsClient(()=>{using var caller=WindowsIdentity.GetCurrent(true);valid=caller?.User?.Value==session.UserSid && LogonSid(caller)==session.LogonSid;});
         return valid;
+    }
+    public static string? LogonSid(WindowsIdentity identity)
+    {
+        // WindowsIdentity.Groups intentionally excludes logon-ID groups. Ask Windows for
+        // TokenLogonSid instead, both when opening a session endpoint and authenticating it.
+        var token=identity.AccessToken;
+        _=GetTokenInformation(token,28,IntPtr.Zero,0,out uint length);
+        if(length<Marshal.SizeOf<TokenGroups>() || length>65536)return null;
+        IntPtr buffer=Marshal.AllocHGlobal((int)length);
+        try
+        {
+            if(!GetTokenInformation(token,28,buffer,length,out _) || Marshal.ReadInt32(buffer)!=1)return null;
+            var group=Marshal.PtrToStructure<TokenGroups>(buffer).Group;
+            if((group.Attributes&0xC0000000)!=0xC0000000 || (group.Attributes&0x10)!=0)return null;
+            var sid=new SecurityIdentifier(group.Sid).Value;
+            return sid.StartsWith("S-1-5-5-",StringComparison.Ordinal)?sid:null;
+        }
+        finally{Marshal.FreeHGlobal(buffer);}
     }
     public static bool AuthorizeGate(NamedPipeServerStream pipe)
     {
@@ -152,16 +182,19 @@ public static class Platform
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]struct WinTrustFile{public uint Size;[MarshalAs(UnmanagedType.LPWStr)]public string Path;public IntPtr File,Subject;}
     [StructLayout(LayoutKind.Sequential)]struct WinTrustData{public uint Size;public IntPtr Policy,SiP;public uint UiChoice,RevocationChecks,UnionChoice;public IntPtr File;public uint StateAction;public IntPtr StateData,Url;public uint ProviderFlags,UiContext;}
     [StructLayout(LayoutKind.Sequential)]struct ServiceStatusProcess{public uint Type,State,Controls,Win32Exit,SpecificExit,CheckPoint,WaitHint,ProcessId,Flags;}
+    [StructLayout(LayoutKind.Sequential)]struct ServiceConfig{public uint Type,Start,Error;public IntPtr BinaryPath,LoadGroup;public uint Tag;public IntPtr Dependencies,Account,Display;}
     [StructLayout(LayoutKind.Sequential)]struct WtsSession{public int SessionId;public IntPtr StationName;public int State;}
+    [StructLayout(LayoutKind.Sequential)]struct SidAndAttributes{public IntPtr Sid;public uint Attributes;}
+    [StructLayout(LayoutKind.Sequential)]struct TokenGroups{public uint Count;public SidAndAttributes Group;}
+    [DllImport("advapi32.dll",SetLastError=true)]static extern bool GetTokenInformation(Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token,int informationClass,IntPtr information,uint length,out uint returned);
     [DllImport("wintrust.dll",ExactSpelling=true)]static extern int WinVerifyTrust(IntPtr window,ref Guid action,ref WinTrustData data);
     [DllImport("kernel32.dll",SetLastError=true)]static extern bool GetNamedPipeServerProcessId(IntPtr pipe,out uint pid);
     [DllImport("kernel32.dll",SetLastError=true)]static extern bool GetNamedPipeClientProcessId(IntPtr pipe,out uint pid);
-    [DllImport("kernel32.dll")]static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern bool QueryFullProcessImageName(IntPtr process,uint flags,StringBuilder path,ref uint length);
     [DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode)]static extern IntPtr OpenSCManager(string? machine,string? database,uint access);
     [DllImport("advapi32.dll",CharSet=CharSet.Unicode)]static extern IntPtr OpenService(IntPtr scm,string name,uint access);
     [DllImport("advapi32.dll")]static extern bool QueryServiceStatusEx(IntPtr service,int level,out ServiceStatusProcess status,uint size,out uint needed);
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode)]static extern bool QueryServiceConfig(IntPtr service,IntPtr config,uint size,out uint needed);
     [DllImport("advapi32.dll")]static extern bool CloseServiceHandle(IntPtr handle);
     [DllImport("wtsapi32.dll",CharSet=CharSet.Unicode)]static extern bool WTSEnumerateSessions(IntPtr server,int reserved,int version,out IntPtr sessions,out int count);
     [DllImport("wtsapi32.dll")]static extern bool WTSQueryUserToken(uint session,out IntPtr token);

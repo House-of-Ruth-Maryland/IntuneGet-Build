@@ -38,7 +38,8 @@ on Linux and Windows and builds ARM64. x64 rollout requires separate native acce
   is verified before it can activate a campaign. Private state is durably replaced before an
   acknowledgement. A missing previously registered ledger fails closed rather than resetting.
 - `Snooze.Host.exe --gate <campaign> <digest>`: SYSTEM-only, stdout exactly `0` or `1`, exit 0.
-  It validates the pipe server's SCM process identity, executable path, trusted Authenticode
+  It validates the pipe server's running own-process SCM identity, protected LocalSystem
+  executable/command configuration, trusted Authenticode
   publisher and protected trust pin. An unavailable/untrusted prerequisite returns `0`.
 - `Snooze.Host.exe --status <campaign>`: read-only status in the caller's interactive session.
 - `Snooze.Ui.exe --campaign <campaign>`: native Windows dialog in the user's session. It supplies
@@ -116,10 +117,26 @@ assigned. Real choices, reboot/offline persistence, cloud waiting status and act
 reevaluation/install latency remain pending. Earlier legacy-script pilot evidence must not be
 treated as companion acceptance.
 
-The restricted-token test harness currently fails before the child initializes, with Windows
-status `0xC0000142`, using both PowerShell and the native host. An interactive administrator token
-is not a substitute for a standard-user test. Standard-user ACL/IPC and pipe-squatting acceptance
-therefore remain blocked; the harness must not be reported as passing or used to weaken desktop,
-UAC, service or filesystem permissions. The temporary probe task was removed. The isolated
-service, dedicated VM-only test trust and evidence are intentionally retained for the next
-coordinated pilot step; this is not completed decommissioning.
+The reduced-user native probe now passes own-session status, SYSTEM-only gate denial, protected
+directory write denial, invalid-action rejection and unchanged count/reminder/eligibility.
+The token has administrators disabled and only the traverse-check privilege enabled; this is a
+synthetic reduced token of the existing signed-in user, not a separate standard-user account.
+A reduced-user fake gate successfully bound and connected while the isolated service was stopped,
+but could not manufacture eligibility: the real Ready campaign returned `1` before/after service
+restoration and the fake reply returned `0`. `Test-PipeSpoofServer.ps1` is only the bounded test
+actor, not a service or startup component.
+
+Diagnostics found and corrected three issues: inherited token defaults caused `0xC0000142`;
+`WindowsIdentity.Groups` omits logon IDs, so session discovery now uses `TokenLogonSid`; and reduced
+users cannot necessarily open a SYSTEM process. Peer verification now uses the SCM's read-only
+running PID/type and protected exact LocalSystem command, together with the pinned signature.
+The harness changes only its disposable token's defaults for newly created objects (SYSTEM and
+the actual user); it does not change existing desktop, UAC, service, process or filesystem ACLs.
+See Microsoft's [token information classes](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-token_information_class),
+[.NET group filtering](https://github.com/dotnet/runtime/blob/main/src/libraries/System.Security.Principal.Windows/src/System/Security/Principal/WindowsIdentity.cs),
+and [service configuration query](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-queryserviceconfigw).
+These targeted passes do not establish every native gate, a fresh standard-user sign-in or x64 acceptance.
+
+The temporary probe task and diagnostic executable were removed. The isolated service, dedicated
+VM-only test trust and evidence are intentionally retained for the next coordinated pilot step;
+this is not completed decommissioning.
