@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Correct the isolated companion dialog's native structure packing on 64-bit Windows, check the interop layout before showing it, and keep rendering failures from being saved as user dismissals. Real dialog and install handoff acceptance remain pending; activation stays off.
+
 - Keep timed reminders inactive pending a supported install handoff. The Windows pilot verified saved choices and limits but found that repeated Retry exits eventually become an Intune failure during a long snooze. Add an isolated Windows companion prototype with signed user UI, a protected service ledger and a read-only prerequisite gate, so real target installs can remain silent. Native reporting, security and release-to-install latency still require pilot evidence. The server, hosted workflow and production feature switches do not activate this prototype; the existing draft reminder control stays hidden and defaults are unchanged.
 
 - UI/UX redesign across App updates, Review update, Inventory, App workspace, navigation, and dark mode:
