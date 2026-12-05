@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update the app's locked cross-spawn dependency from 7.0.6 to compatible 7.1.2 to clear the Windows command-injection advisories blocking the draft companion PR's production-dependency audit. Existing dependency ranges and the production deployment remain unchanged.
+
 - Add opt-in sign-in startup for explicitly enrolled isolated companion campaigns, using the existing unelevated UI and protected service ledger. Enrollment checks the pinned UI publisher and signed machine policy, supports removal without resetting choices, and uninstall removes its startup values. Native registration checks pass; automatic launch on a newly coordinated standard-user sign-in remains pending and production activation stays off.
 
 - Correct the isolated companion dialog's native structure packing on 64-bit Windows, check the interop layout before showing it, and keep rendering failures from being saved as user dismissals. Real dialog and install handoff acceptance remain pending; activation stays off.
