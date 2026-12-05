@@ -13,7 +13,7 @@ index 870d8381d..6acd97f4a 100644
 @@ -2022,6 +2023,8 @@ if ($processesToClose.Count -gt 0) {
      $processesArrayStr = "@(`n    $($processEntries -join ",`n    ")`n)"
  }
- 
+
 +if ($deferByDaysOnly -and (-not $allowDefer -or $null -eq $deferDays)) { throw 'Day-based postponement requires a positive day limit and allowDefer.' }
 +
  # Build Show-ADTInstallationWelcome call if enabled
@@ -285,7 +285,7 @@ index 000000000..0171768b4
 +    } finally { $document.Dispose() }
 +}
 diff --git a/.github/workflows-reference/package-intunewin.yml b/.github/workflows-reference/package-intunewin.yml
-index 9dba05d19..e384d0f75 100644
+index 9dba05d19..70377d414 100644
 --- a/.github/workflows-reference/package-intunewin.yml
 +++ b/.github/workflows-reference/package-intunewin.yml
 @@ -20,6 +20,7 @@ jobs:
@@ -305,10 +305,10 @@ index 9dba05d19..e384d0f75 100644
        CATEGORIES: ${{ github.event.client_payload.config.categories }}
        ESP_PROFILES: ${{ github.event.client_payload.config.espProfiles }}
        RELATIONSHIPS: ${{ github.event.client_payload.config.relationships }}
-@@ -1176,6 +1179,25 @@ jobs:
+@@ -1176,6 +1179,38 @@ jobs:
          run: |
            & "$env:GITHUB_WORKSPACE\intuneget\.github\scripts\Create-PSADTPackage.ps1"
- 
+
 +          # HRM: the pinned upstream generator predates day-only automatic update policies.
 +          $choice = if ($env:PSADT_CONFIG) { $env:PSADT_CONFIG | ConvertFrom-Json -AsHashtable } else { @{} }
 +          if ($choice.deferByDaysOnly -eq $true) {
@@ -328,10 +328,23 @@ index 9dba05d19..e384d0f75 100644
 +        run: |
 +          & "$env:GITHUB_WORKSPACE\startup\Prepare-StartupPackage.ps1" -PackageDirectory "$env:GITHUB_WORKSPACE\package"
 +
++      # Deliver the reviewed scripts/timed-snooze pair alongside the private workflow.
++      # Only an explicit setting calls it; old jobs and defaults need no helper.
++      - name: Prepare timed staff reminders
++        env:
++          INPUT_JOB_ID: ${{ github.event.client_payload.job.jobId }}
++          INPUT_INSTALL_SCOPE: ${{ github.event.client_payload.config.installScope }}
++          INPUT_INSTALLER_TYPE: ${{ github.event.client_payload.installer.type }}
++        run: |
++          $choice = if ($env:PSADT_CONFIG) { $env:PSADT_CONFIG | ConvertFrom-Json -AsHashtable } else { @{} }
++          if ($choice.timedSnooze -ne $null -and $choice.timedSnooze -ne $false) {
++            & "$env:GITHUB_WORKSPACE\timed-snooze\Prepare-TimedSnooze.ps1" -PackageDirectory "$env:GITHUB_WORKSPACE\package"
++          }
++
        - name: Create IntuneWin package
          env:
            CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
-@@ -1689,8 +1711,8 @@ jobs:
+@@ -1689,8 +1724,8 @@ jobs:
              description = $descriptionWithSource
              largeIcon = $largeIcon
              fileName = "$env:PACKAGE_FILENAME"
@@ -342,7 +355,7 @@ index 9dba05d19..e384d0f75 100644
              applicableArchitectures = $mappedApplicableArchitecture
              installExperience = @{
                runAsAccount = if ($env:INSTALL_SCOPE -eq "user") { "user" } else { "system" }
-@@ -1702,6 +1724,10 @@ jobs:
+@@ -1702,6 +1737,10 @@ jobs:
                @{ returnCode = 3010; type = "softReboot" }
                @{ returnCode = 1641; type = "hardReboot" }
                @{ returnCode = 1618; type = "retry" }
@@ -353,7 +366,7 @@ index 9dba05d19..e384d0f75 100644
                @{ returnCode = 60012; type = "retry" }  # No user logged in - retry later for per-user installs
              )
              rules = $graphRules
-@@ -2329,8 +2355,18 @@ jobs:
+@@ -2329,8 +2368,18 @@ jobs:
            if ($hasExplicitAssignments) {
              # Use explicitly configured assignments
              $assignments = $assignmentsJson | ConvertFrom-Json
@@ -366,16 +379,16 @@ index 9dba05d19..e384d0f75 100644
 +            if ($env:PSADT_CONFIG -and $env:PSADT_CONFIG -ne '{}') {
 +              try { $restartGraceSupported = [string](($env:PSADT_CONFIG | ConvertFrom-Json -AsHashtable).restartBehavior) -cin @('Force', 'Prompt', 'Defer') } catch { $restartGraceSupported = $false }
 +            }
- 
+
              foreach ($assignment in $assignments) {
 +              $assignmentIndex++
                $target = switch ($assignment.type) {
                  'allUsers' {
                    @{ '@odata.type' = '#microsoft.graph.allLicensedUsersAssignmentTarget' }
-@@ -2384,59 +2420,43 @@ jobs:
+@@ -2384,59 +2433,43 @@ jobs:
                  }
                }
- 
+
 +              if ($assignmentsJson -match '"(installTimeSettings|restartSettings)"') {
 +                try {
 +                  if ($null -eq $assignmentsDocument) {
@@ -461,7 +474,7 @@ index 9dba05d19..e384d0f75 100644
 +              throw "Assignment carry-over stopped before applying groups: $($_.Exception.Message)"
              }
            }
- 
+
 diff --git a/app/api/cron/collect-startup-installations/route.ts b/app/api/cron/collect-startup-installations/route.ts
 new file mode 100644
 index 000000000..32080a7c0
@@ -894,7 +907,7 @@ index 65d4eb237..a270eb485 100644
    assignToGroups: vi.fn(), syncAppCategories: vi.fn(), setAppRules: vi.fn(),
 @@ -78,14 +79,14 @@ describe('hosted deployed config selection', () => {
    }
- 
+
    for (const appId of ['older-app', '', null]) {
 -    it(`filters the selected app without widening owner or tenant scope: ${String(appId)}`, async () => {
 +    it(`filters the selected app within the authorized tenant across authors: ${String(appId)}`, async () => {
@@ -2210,14 +2223,14 @@ index 49764be9a..8017e7e4a 100644
 @@ -11,13 +11,13 @@ interface DeployedConfigResponse {
    intuneAppId: string | null;
  }
- 
+
 -export function useDeployedConfig(wingetId: string | null) {
 -  const { getAccessToken, isAuthenticated } = useMicrosoftAuth();
 +export function useDeployedConfig(wingetId: string | null, appId?: string) {
 +  const { getAccessToken, isAuthenticated, user } = useMicrosoftAuth();
    const { isMspUser, selectedTenantId } = useMspOptional();
    const tenantKey = isMspUser ? selectedTenantId || 'primary' : 'self';
- 
+
    const query = useQuery<DeployedConfigResponse>({
 -    queryKey: ['catalog', 'deployed-config', wingetId, tenantKey],
 +    queryKey: ['catalog', 'deployed-config', user?.id, user?.tenantId, wingetId, tenantKey, appId ?? null],
@@ -2226,7 +2239,7 @@ index 49764be9a..8017e7e4a 100644
        if (!token) {
 @@ -25,7 +25,7 @@ export function useDeployedConfig(wingetId: string | null) {
        }
- 
+
        const response = await fetch(
 -        `/api/intune/apps/deployed/config?wingetId=${encodeURIComponent(wingetId!)}`,
 +        `/api/intune/apps/deployed/config?wingetId=${encodeURIComponent(wingetId!)}${appId ? `&intuneAppId=${encodeURIComponent(appId)}` : ''}`,
@@ -2307,13 +2320,13 @@ index b19ddfdf4..b9932a9d0 100644
 +const deadlineGraph=vi.hoisted(()=>({rows:[] as unknown[],reads:vi.fn()}));
 +vi.mock('./intune/graph-client',()=>({getServicePrincipalToken:async()=>'fixture-token'}));
 +vi.mock('./hrm/pilot-graph',()=>({pilotGraph:()=>({assignments:async()=>{deadlineGraph.reads();return deadlineGraph.rows}})}));
- 
+
  const { enforceInstallerPreflightMock, enforceQaGateMock, reconcileCatalogInstallerMock, resolveDependenciesMock } = vi.hoisted(() => ({
    enforceInstallerPreflightMock: vi.fn(),
 @@ -48,6 +51,9 @@ vi.mock('./winget-dependencies', async (importOriginal) => {
    };
  });
- 
+
 +const startupJobMock = vi.hoisted(() => vi.fn());
 +vi.mock('./db', () => ({ getDatabase: () => ({ jobs: { getById: startupJobMock } }) }));
 +
@@ -2323,7 +2336,7 @@ index b19ddfdf4..b9932a9d0 100644
 @@ -78,12 +84,36 @@ function workflowInputs(overrides: Partial<WorkflowInputs> = {}): WorkflowInputs
    };
  }
- 
+
 +it('holds replacement admission and retries before reconciliation, QA or hosted writes',async()=>{
 + deadlineGraph.rows=[{id:'deadline',intent:'required',target:{'@odata.type':'#microsoft.graph.allDevicesAssignmentTarget'},settings:{installTimeSettings:{useLocalTime:false,deadlineDateTime:'2020-01-01T00:00:00Z'}}}];
 + const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
@@ -2342,7 +2355,7 @@ index b19ddfdf4..b9932a9d0 100644
    vi.unstubAllGlobals();
    vi.clearAllMocks();
  });
- 
+
 +describe('active postponement deadline admission', () => {
 +  it('rejects competing day and date bounds before any external request', async () => {
 +    const fetchMock = vi.fn();
@@ -2381,22 +2394,23 @@ index b19ddfdf4..b9932a9d0 100644
 +  });
 +});
 diff --git a/lib/github-actions.ts b/lib/github-actions.ts
-index a53fd5a91..35206cb2a 100644
+index a53fd5a91..1caa0e01b 100644
 --- a/lib/github-actions.ts
 +++ b/lib/github-actions.ts
-@@ -8,6 +8,11 @@ import { isExactPackagingRun } from './runner-loss';
- 
+@@ -8,6 +8,12 @@ import { isExactPackagingRun } from './runner-loss';
+
  import { createHash, createHmac } from 'node:crypto';
  import { dispatchRateLimitError, WorkflowDispatchUnconfirmedError } from './workflow-dispatch-rate-limit';
 +import { startupInstallationProblem } from '@/lib/hrm/startup-installation';
 +import { installSettingsProblem } from '@/lib/hrm/install-experience';
++import { timedSnoozeProblem } from '@/lib/hrm/timed-snooze';
 +import type { PSADTConfig } from '@/types/psadt';
 +import { checkReplacementDeadlines } from '@/lib/hrm/replacement-deadlines';
 +import type { AssignmentTimingReview } from '@/packager/src/assignment-settings';
  import { CuratedCatalogError, isCuratedPackageId } from '@/lib/curated-catalog/core.mjs';
  import { authorizeCuratedWorkflow } from '@/lib/curated-catalog/server';
  import { assertCuratedLicenceAccepted } from '@/lib/curated-catalog/licence';
-@@ -56,6 +61,8 @@ export interface WorkflowInputs {
+@@ -56,6 +62,8 @@ export interface WorkflowInputs {
    detectionRules?: string; // JSON-serialized DetectionRule[]
    requirementRules?: string; // JSON-serialized RequirementRule[]
    assignments?: string; // JSON-serialized PackageAssignment[]
@@ -2405,7 +2419,7 @@ index a53fd5a91..35206cb2a 100644
    categories?: string; // JSON-serialized IntuneAppCategorySelection[]
    espProfiles?: string; // JSON-serialized EspProfileSelection[]
    relationships?: string; // JSON-serialized AppRelationship[]
-@@ -137,6 +144,22 @@ export async function triggerPackagingWorkflow(
+@@ -137,6 +145,24 @@ export async function triggerPackagingWorkflow(
      newJobAdmission?: boolean; beforeDispatch?: (identity: string) => Promise<void> }
  ): Promise<TriggerResult> {
    const cfg = config || getGitHubActionsConfig();
@@ -2425,14 +2439,18 @@ index a53fd5a91..35206cb2a 100644
 +  } catch { /* Existing normalization reports malformed configuration. */ }
 +  const settingsProblem = installSettingsProblem(requestedSettings as PSADTConfig);
 +  if (settingsProblem) throw new Error(settingsProblem);
- 
++  const timedProblem = timedSnoozeProblem(requestedSettings, inputs);
++  if (timedProblem) throw new Error(timedProblem);
+
    let effectiveInputs = inputs;
    let trustedInstallers: NormalizedInstaller[] | undefined;
-@@ -248,6 +271,19 @@ export async function triggerPackagingWorkflow(
+@@ -248,6 +274,21 @@ export async function triggerPackagingWorkflow(
            effectiveInputs.installerSuccessCodes
          ),
        };
 +  let startupConfig: Record<string, unknown> = {};
++  const resolvedTimedProblem = timedSnoozeProblem(requestedSettings, inputs);
++  if (resolvedTimedProblem) throw new Error(resolvedTimedProblem);
 +  try { const value = JSON.parse(inputs.psadtConfig || '{}'); if (value && typeof value === 'object' && !Array.isArray(value)) startupConfig = value; } catch { /* Existing profile normalization handles malformed legacy settings. */ }
 +  if (startupConfig.installAfterRestartBeta !== undefined && typeof startupConfig.installAfterRestartBeta !== 'boolean') throw new Error('Invalid startup installer Beta setting.');
 +  let startupCreatedAt: string | undefined;
@@ -2448,7 +2466,7 @@ index a53fd5a91..35206cb2a 100644
    // Final dispatch boundary: custom callers bypass catalog reconciliation, so
    // they must still prove an unattended install contract before GitHub sees
    // the installer URL or any tenant-scoped packaging request.
-@@ -321,6 +357,7 @@ export async function triggerPackagingWorkflow(
+@@ -321,6 +362,7 @@ export async function triggerPackagingWorkflow(
        client_payload: {
          job: {
            jobId: inputs.jobId,
@@ -2456,7 +2474,7 @@ index a53fd5a91..35206cb2a 100644
            tenantId: inputs.tenantId,
            callbackUrl: inputs.callbackUrl,
          },
-@@ -351,6 +388,8 @@ export async function triggerPackagingWorkflow(
+@@ -351,6 +393,8 @@ export async function triggerPackagingWorkflow(
              normalizedPackageInput?.detectionRulesJson || inputs.detectionRules || '[]',
            requirementRules: inputs.requirementRules || '[]',
            assignments: inputs.assignments || '[]',
@@ -2924,15 +2942,16 @@ index 000000000..f6f4af228
 +}
 diff --git a/lib/hrm/packaging-capabilities.ts b/lib/hrm/packaging-capabilities.ts
 new file mode 100644
-index 000000000..c907b9d4a
+index 000000000..01e1feab0
 --- /dev/null
 +++ b/lib/hrm/packaging-capabilities.ts
-@@ -0,0 +1,5 @@
+@@ -0,0 +1,6 @@
 +/** Operator attestations for the paired packaging workflow. Never enabled by a client request. */
 +export const assignmentReviewSupported = () => process.env.HRM_ASSIGNMENT_REVIEW_CAPABILITY === 'preserve-settings-v1';
 +/** The paired workflow applies install dates chosen in the deploy form (Get-IntuneGetDeployTiming). */
 +export const deployDatesAttested = () => process.env.HRM_DEPLOY_DATES_CAPABILITY === 'assignment-dates-v1';
 +export const startupPilotValidated = () => process.env.HRM_STARTUP_PILOT_CAPABILITY === 'natural-boot-v1';
++export const timedSnoozeSupported = () => process.env.HRM_TIMED_SNOOZE_CAPABILITY === 'timed-snooze-v1';
 diff --git a/lib/hrm/rollout-workspace.ts b/lib/hrm/rollout-workspace.ts
 new file mode 100644
 index 000000000..5216fda5c
@@ -3646,11 +3665,11 @@ index fd6905bc2..d03059df7 100644
   */
 @@ -113,7 +115,7 @@ export function resolveIconUrl(iconPath: string | undefined, baseUrl: string): s
  }
- 
+
  type AssignmentIntent = 'required' | 'available' | 'uninstall' | 'updateOnly';
 -type GraphAssignmentIntent = 'required' | 'available' | 'uninstall';
 +type GraphAssignmentIntent = 'required' | 'available' | 'availableWithoutEnrollment' | 'uninstall';
- 
+
  interface PackageAssignment {
    type: 'allUsers' | 'allDevices' | 'group' | 'exclusionGroup';
 @@ -126,6 +128,9 @@ interface PackageAssignment {
@@ -3661,7 +3680,7 @@ index fd6905bc2..d03059df7 100644
 +  installTimeSettings?: unknown;
 +  restartSettings?: unknown;
  }
- 
+
  interface IntuneAppCategorySelection {
 @@ -160,20 +165,12 @@ interface GraphMobileAppAssignment {
        '@odata.type': '#microsoft.graph.win32LobAppAutoUpdateSettings';
@@ -3671,7 +3690,7 @@ index fd6905bc2..d03059df7 100644
 +    restartSettings?: unknown;
    };
  }
- 
+
 -interface GraphAssignmentResponse {
 -  value?: Array<{
 -    intent?: string;
@@ -3684,13 +3703,13 @@ index fd6905bc2..d03059df7 100644
 -  }>;
 -}
 +interface GraphAssignmentResponse { value?: unknown[]; '@odata.nextLink'?: string }
- 
+
  export class IntuneUploader {
    private config: PackagerConfig;
 @@ -184,6 +181,19 @@ export class IntuneUploader {
      this.logger = createLogger('IntuneUploader');
    }
- 
+
 +  /** Fail closed before downloading or packaging any replacement. */
 +  async checkReplacementDeadlines(job: PackagingJob): Promise<void> {
 +    const config = this.asRecord(job.package_config);
@@ -3715,7 +3734,7 @@ index fd6905bc2..d03059df7 100644
 +    if (startupEnabled(job)) return { install: 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\\IntuneGet-StartupInstall.ps1 -Mode Stage', uninstall: 'cmd.exe /d /c Uninstall-AfterRestart.cmd' };
      const packageConfig = this.asRecord(job.package_config);
      let deployModeFlag = ' -DeployMode Silent';
- 
+
 @@ -377,6 +389,8 @@ export class IntuneUploader {
          { returnCode: 3010, type: 'softReboot' },
          { returnCode: 1641, type: 'hardReboot' },
@@ -3753,17 +3772,17 @@ index fd6905bc2..d03059df7 100644
 +          restartSettings: assignment.restartSettings,
          }));
      }
- 
+
 @@ -1024,17 +1044,18 @@ export class IntuneUploader {
      }
- 
+
      const nested = this.asRecord(packageConfig.assignmentMigration);
 +    const legacyReplacement = typeof packageConfig.replacesIntuneAppId === 'string' && /^[0-9a-f-]{36}$/i.test(packageConfig.replacesIntuneAppId);
      const sourceIntuneAppId = typeof packageConfig.sourceIntuneAppId === 'string'
        ? packageConfig.sourceIntuneAppId
 -      : undefined;
 +      : legacyReplacement ? packageConfig.replacesIntuneAppId as string : undefined;
- 
+
      const carryOverAssignments = Boolean(
        (nested?.carryOverAssignments as boolean | undefined) ??
 -        packageConfig.carryOverAssignments
@@ -3774,7 +3793,7 @@ index fd6905bc2..d03059df7 100644
 -        packageConfig.removeAssignmentsFromPreviousApp
 +        packageConfig.removeAssignmentsFromPreviousApp ?? legacyReplacement
      );
- 
+
      return {
 @@ -1113,6 +1134,11 @@ export class IntuneUploader {
            } : {}),
@@ -3785,13 +3804,13 @@ index fd6905bc2..d03059df7 100644
 +      // Invalid dates throw: no group is assigned rather than assigned as soon as possible.
 +      const timing = deployTimingSettings(assignment, false);
 +      if (graphAssignment.settings) Object.assign(graphAssignment.settings, timing);
- 
+
        graphAssignments.push(graphAssignment);
      }
 @@ -1120,65 +1146,24 @@ export class IntuneUploader {
      return graphAssignments;
    }
- 
+
 -  private async getGraphAssignmentsForApp(
 -    graphClient: GraphClient,
 -    appId: string
@@ -3869,7 +3888,7 @@ index fd6905bc2..d03059df7 100644
 -    return mapped;
 +    return carryoverAssignments(rows, appId, review, Date.now(), requireDateReview) as unknown as GraphMobileAppAssignment[];
    }
- 
+
    private async assignApp(
 diff --git a/packager/src/job-poller.ts b/packager/src/job-poller.ts
 index 000a8cc49..51cc24844 100644
@@ -3878,13 +3897,13 @@ index 000a8cc49..51cc24844 100644
 @@ -144,9 +144,10 @@ export class JobPoller {
            displayName: result.job.display_name,
          });
- 
+
 +        let heartbeatInterval: ReturnType<typeof setInterval> | undefined;
          try {
            // Start heartbeat
 -          const heartbeatInterval = this.startHeartbeat(result.job.id);
 +          heartbeatInterval = this.startHeartbeat(result.job.id);
- 
+
            // Process the job
            await handler(result.job);
 @@ -162,8 +163,10 @@ export class JobPoller {
@@ -3907,34 +3926,37 @@ index 000a8cc49..51cc24844 100644
            intuneAppUrl: additionalData?.intune_app_url as string | undefined,
            duplicateInfo: additionalData?.duplicate_info as
 diff --git a/packager/src/job-processor.ts b/packager/src/job-processor.ts
-index 9f405cf5b..d4d9ac9e4 100644
+index 9f405cf5b..7c20d5f06 100644
 --- a/packager/src/job-processor.ts
 +++ b/packager/src/job-processor.ts
 @@ -2,6 +2,7 @@
   * Job Processor - Orchestrates the packaging and upload steps
   */
- 
+
 +import { prepareStartupPackage } from './startup-install.js';
  import * as fs from 'fs';
  import * as path from 'path';
  import * as crypto from 'crypto';
-@@ -110,6 +111,7 @@ export class JobProcessor {
+@@ -110,6 +111,10 @@ export class JobProcessor {
      }
- 
+
      try {
++      const timedConfig = this.getPsadtConfig(job);
++      if (timedConfig?.timedSnooze !== undefined && typeof timedConfig.timedSnooze !== 'boolean') throw new Error('Invalid timed postponement setting.');
++      if (timedConfig?.timedSnooze === true && timedConfig.deployMode === 'Auto' && timedConfig.allowDefer === true && !timedConfig.installAfterRestartBeta) throw new Error('Timed reminders are unavailable on the local packager.');
 +      await this.uploader.checkReplacementDeadlines(job);
        // Create job work directory
        if (host === 'win32') await fs.promises.mkdir(jobWorkDir, { recursive: true });
        else await fs.promises.chmod(jobWorkDir, 0o700);
-@@ -493,6 +495,7 @@ export class JobProcessor {
+@@ -493,6 +498,7 @@ export class JobProcessor {
        'utf8'
      );
- 
+
 +    await prepareStartupPackage(job, packageDir, this.getRegistryMarkerPath(job));
      this.logger.debug('PSADT package created', { packageDir });
      return packageDir;
    }
-@@ -764,6 +767,7 @@ catch
+@@ -764,6 +770,7 @@ catch
        86_400
      );
      const allowDefer = strictBoolean('allowDefer');
@@ -3942,7 +3964,7 @@ index 9f405cf5b..d4d9ac9e4 100644
      const deferTimes = boundedInteger(config?.deferTimes, 'deferTimes', 3, 1_000)!;
      const blockExecution = strictBoolean('blockExecution');
      const promptToSave = strictBoolean('promptToSave');
-@@ -789,6 +793,7 @@ catch
+@@ -789,6 +796,7 @@ catch
        // v4.1 rejects an explicitly supplied -DeferDays 0 value.
        if (deferDays === 0) deferDays = null;
      }
@@ -3950,7 +3972,7 @@ index 9f405cf5b..d4d9ac9e4 100644
      let deferDeadline: string | null = null;
      if (config?.deferDeadline !== undefined && config.deferDeadline !== null) {
        if (typeof config.deferDeadline !== 'string') {
-@@ -829,7 +834,7 @@ catch
+@@ -829,7 +837,7 @@ catch
          installParameters.push(forceCloseCountdown !== null
            ? `-ForceCloseProcessesCountdown ${forceCloseCountdown}`
            : `-CloseProcessesCountdown ${closeCountdown}`);
@@ -3959,7 +3981,7 @@ index 9f405cf5b..d4d9ac9e4 100644
          if (deferDeadline) installParameters.push(`-DeferDeadline '${psSingleQuotedContent(deferDeadline)}'`);
          if (deferDays !== null) installParameters.push(`-DeferDays ${deferDays}`);
        } else if (showClosePrompt) {
-@@ -841,7 +846,8 @@ catch
+@@ -841,7 +849,8 @@ catch
        }
        if (blockExecution) installParameters.push('-BlockExecution');
      } else if (allowDefer) {
@@ -4102,7 +4124,7 @@ index acbae2fd6..d7029fdf6 100644
 @@ -203,9 +203,10 @@ describe('standalone native intunewin format', () => {
      expect(contents.get('Files/caf\u00e9.bin')!.equals(content)).toBe(true);
    });
- 
+
 -  it.skipIf(process.platform === 'win32')('rejects case collisions on a case-sensitive host', async () => {
 +  it('rejects case collisions on a case-sensitive host', async context => {
      const { input, output } = await fixture();
@@ -4117,7 +4139,7 @@ index f574e1c6c..c42017e5d 100644
 +++ b/packager/tests/linux-runtime.test.ts
 @@ -7,7 +7,7 @@ import type { PackagerConfig } from '../src/config.js';
  import type { PackagingJob, JobPoller } from '../src/job-poller.js';
- 
+
  vi.mock('../src/logger.js', () => ({ createLogger: () => ({info:vi.fn(),debug:vi.fn(),warn:vi.fn(),error:vi.fn()}) }));
 -vi.mock('../src/intune-uploader.js', () => ({ IntuneUploader: class {}, DuplicateAppError: class extends Error {} }));
 +vi.mock('../src/intune-uploader.js', () => ({ IntuneUploader: class { async checkReplacementDeadlines() {} }, DuplicateAppError: class extends Error {} }));
@@ -4528,7 +4550,7 @@ index 000000000..65a976d26
 +    exit 0
 +}
 diff --git a/types/psadt.ts b/types/psadt.ts
-index 18ff46ff8..2a8902be8 100644
+index 18ff46ff8..99d0eba29 100644
 --- a/types/psadt.ts
 +++ b/types/psadt.ts
 @@ -20,9 +20,9 @@ export type RestartBehavior =
@@ -4541,7 +4563,7 @@ index 18ff46ff8..2a8902be8 100644
 +  | 'Silent'           // Suppresses toolkit windows, not arbitrary vendor UI or Intune notifications
 +  | 'NonInteractive'   // Suppresses questions; enabled status/restart windows may still appear in 4.1.8
 +  | 'Auto';            // PSADT chooses toolkit interactivity from session and running-process state
- 
+
  /**
   * Detection rule type for Intune
 @@ -124,6 +124,7 @@ export interface BalloonTipConfig {
@@ -4551,7 +4573,7 @@ index 18ff46ff8..2a8902be8 100644
 +  installAfterRestartBeta?: boolean; // Opt-in SYSTEM startup installer; never changes detection to staged.
    // Process management
    processesToClose: ProcessToClose[];
- 
+
 @@ -139,7 +140,7 @@ export interface PSADTConfig {
    minimizeWindows: boolean;        // Minimize other windows when showing dialog
    windowLocation: DialogPosition;  // Position of dialog on screen
@@ -4561,43 +4583,53 @@ index 18ff46ff8..2a8902be8 100644
    brandingWelcomeMessage?: string; // Custom message for the welcome prompt
    brandingAccentColor?: string;    // Fluent UI accent color
    brandingLogoPath?: string;       // Optional logo image path
-@@ -148,6 +149,7 @@ export interface PSADTConfig {
- 
+@@ -148,6 +149,9 @@ export interface PSADTConfig {
+
    // Deferral handling
    allowDefer: boolean;
++  /** Opt-in timed reminders; requires the attested paired GitHub workflow. */
++  timedSnooze?: boolean;
 +  deferByDaysOnly?: boolean;       // Automatic update policy: no reminder-count limit
    deferTimes: number;              // How many times user can defer (default 3)
    deferDeadline?: string;          // ISO date string deadline for deferrals
    deferDays?: number;              // Number of days user can defer
 diff --git a/app/api/hrm/packaging-capabilities/route.test.ts b/app/api/hrm/packaging-capabilities/route.test.ts
 new file mode 100644
-index 000000000..01a38387d
+index 000000000..249c2a00a
 --- /dev/null
 +++ b/app/api/hrm/packaging-capabilities/route.test.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,41 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest';
 +import { NextRequest } from 'next/server';
-+const state = vi.hoisted(() => ({ signedIn: true, local: false, pipeline: true, github: true, startup: false, dates: false }));
++const state = vi.hoisted(() => ({ signedIn: true, local: false, pipeline: true, github: true, startup: false, dates: false, timed: false }));
 +vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => state.signedIn ? { tenantId: 'fixture', userId: 'fixture' } : null }));
 +vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ pipeline: state.pipeline, localPackager: state.local }) }));
 +vi.mock('@/lib/github-actions', () => ({ isGitHubActionsConfigured: () => state.github }));
-+vi.mock('@/lib/hrm/packaging-capabilities', () => ({ startupPilotValidated: () => state.startup, deployDatesAttested: () => state.dates }));
++vi.mock('@/lib/hrm/packaging-capabilities', () => ({ startupPilotValidated: () => state.startup, deployDatesAttested: () => state.dates, timedSnoozeSupported: () => state.timed }));
 +import { GET } from './route';
-+beforeEach(() => Object.assign(state, { signedIn: true, local: false, pipeline: true, github: true, startup: false, dates: false }));
++beforeEach(() => Object.assign(state, { signedIn: true, local: false, pipeline: true, github: true, startup: false, dates: false, timed: false }));
 +describe('read-only packaging capability discovery', () => {
 +  it('requires authentication and exposes no secrets', async () => {
 +    state.signedIn = false;
 +    expect((await GET(new NextRequest('http://localhost/api/fixture'))).status).toBe(401);
 +    state.signedIn = true;
 +    const response = await GET(new NextRequest('http://localhost/api/fixture'));
-+    expect(await response.json()).toEqual({ path: 'github', startupBeta: false, deployDates: false });
++    expect(await response.json()).toEqual({ path: 'github', startupBeta: false, deployDates: false, timedSnooze: false });
 +    expect(response.headers.get('Cache-Control')).toContain('no-store');
 +  });
 +  it('uses server configuration, never a client-selected mode', async () => {
 +    state.local = true; state.startup = true;
-+    expect(await (await GET(new NextRequest('http://localhost/api/fixture?path=github'))).json()).toEqual({ path: 'local', startupBeta: false, deployDates: true });
++    expect(await (await GET(new NextRequest('http://localhost/api/fixture?path=github'))).json()).toEqual({ path: 'local', startupBeta: false, deployDates: true, timedSnooze: false });
 +    state.local = false; state.pipeline = false;
-+    expect(await (await GET(new NextRequest('http://localhost/api/fixture'))).json()).toEqual({ path: 'unavailable', startupBeta: false, deployDates: false });
++    expect(await (await GET(new NextRequest('http://localhost/api/fixture'))).json()).toEqual({ path: 'unavailable', startupBeta: false, deployDates: false, timedSnooze: false });
++  });
++  it('offers timed snooze only for an explicitly enabled hosted path', async () => {
++    state.timed = true;
++    expect((await (await GET(new NextRequest('http://localhost/api/fixture'))).json()).timedSnooze).toBe(true);
++    state.local = true;
++    expect((await (await GET(new NextRequest('http://localhost/api/fixture'))).json()).timedSnooze).toBe(false);
++    state.local = false; state.pipeline = false;
++    expect((await (await GET(new NextRequest('http://localhost/api/fixture'))).json()).timedSnooze).toBe(false);
 +  });
 +  it('offers install dates in the deploy form only where packaging applies them', async () => {
 +    // Hosted packaging needs the operator's attestation; a client cannot ask for it.
@@ -4610,7 +4642,7 @@ index 000000000..01a38387d
 +});
 diff --git a/app/api/hrm/packaging-capabilities/route.ts b/app/api/hrm/packaging-capabilities/route.ts
 new file mode 100644
-index 000000000..ee79c4439
+index 000000000..29328f5dd
 --- /dev/null
 +++ b/app/api/hrm/packaging-capabilities/route.ts
 @@ -0,0 +1,15 @@
@@ -4618,7 +4650,7 @@ index 000000000..ee79c4439
 +import { parseAccessToken } from '@/lib/auth-utils';
 +import { getFeatureFlags } from '@/lib/features';
 +import { isGitHubActionsConfigured } from '@/lib/github-actions';
-+import { deployDatesAttested, startupPilotValidated } from '@/lib/hrm/packaging-capabilities';
++import { deployDatesAttested, startupPilotValidated, timedSnoozeSupported } from '@/lib/hrm/packaging-capabilities';
 +import { deployDatesAvailable } from '@/lib/hrm/deploy-dates';
 +
 +/** Read-only capabilities of this server's configured packaging path, never client-selected. */
@@ -4627,14 +4659,14 @@ index 000000000..ee79c4439
 +  if (!user) return NextResponse.json({ error: 'Sign in to view installation options.' }, { status: 401 });
 +  const features = getFeatureFlags();
 +  const path = features.localPackager ? 'local' : features.pipeline && isGitHubActionsConfigured() ? 'github' : 'unavailable';
-+  return NextResponse.json({ path, startupBeta: path === 'github' && startupPilotValidated(), deployDates: deployDatesAvailable(path, deployDatesAttested()) }, { headers: { 'Cache-Control': 'private, no-store' } });
++  return NextResponse.json({ path, startupBeta: path === 'github' && startupPilotValidated(), deployDates: deployDatesAvailable(path, deployDatesAttested()), timedSnooze: path === 'github' && timedSnoozeSupported() }, { headers: { 'Cache-Control': 'private, no-store' } });
 +}
 diff --git a/components/hrm/InstallExperienceSummary.tsx b/components/hrm/InstallExperienceSummary.tsx
 new file mode 100644
-index 000000000..83bbeef38
+index 000000000..5853e82aa
 --- /dev/null
 +++ b/components/hrm/InstallExperienceSummary.tsx
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,37 @@
 +'use client';
 +import { installExperience, installSettingsProblem, TOOLKIT_MODES, type PackagingPath } from '@/lib/hrm/install-experience';
 +import type { PSADTConfig, DeployMode } from '@/types/psadt';
@@ -4661,6 +4693,8 @@ index 000000000..83bbeef38
 +    <p className="mt-1 text-text-secondary">{experience.staff}</p>
 +    {experience.visible && (experience.progress || experience.notifications || experience.messages) && <p className="mt-2 text-text-secondary">Enabled toolkit windows: {[experience.progress && 'installation progress', experience.notifications && `${experience.enabledNotifications} notifications`, experience.messages && `${experience.enabledMessages} custom messages when interactive`].filter(Boolean).join(', ')}.</p>}
 +    {experience.automatic && config.allowDefer && <p className="mt-2 text-text-secondary">Postponement: {experience.deferral}.</p>}
++    {config.timedSnooze && experience.automatic && config.allowDefer && <p className="mt-2 text-text-secondary">Staff see Install now, and Remind me in an hour or Tomorrow at 9 a.m. on that computer when the remaining day or date limit and postponement count allow. Only those two reminder choices count. Install now, a timeout, and a silent attempt do not. The computer keeps the next time across retries and restarts. Intune can ask again on an attempt at or after that time. Offline computers are asked when they check in later. The earlier limit wins, and the next attempt after it can install. Waiting returns Retry and does not mark the app installed.</p>}
++    {config.timedSnooze && (!experience.automatic || !config.allowDefer) && <p className="mt-2 text-text-secondary">Timed reminders are saved and stay inactive in this mode. They ask only for Ask when needed, with postponement on, through the paired packaging workflow.</p>}
 +    {installSettingsProblem(config, path) && <p role="alert" tabIndex={-1} data-install-settings-problem className="mt-2 rounded-sm text-status-warning focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-cyan">{installSettingsProblem(config, path)}</p>}
 +    {experience.known && experience.background.length > 0 && <div className="mt-3 border-t border-overlay/10 pt-3"><p className="font-medium text-text-primary">Background actions</p><ul className="mt-1 list-disc space-y-1 pl-4 text-text-secondary">{experience.background.map(line => <li key={line}>{line}</li>)}</ul></div>}
 +    {experience.restartPrompt && <p className="mt-2 text-status-warning">The package restart countdown can restart the computer after installation, even when the installer did not request a restart.</p>}
@@ -4672,7 +4706,7 @@ index 000000000..83bbeef38
 +}
 diff --git a/hooks/usePackagingCapabilities.ts b/hooks/usePackagingCapabilities.ts
 new file mode 100644
-index 000000000..121695bfd
+index 000000000..84371e497
 --- /dev/null
 +++ b/hooks/usePackagingCapabilities.ts
 @@ -0,0 +1,26 @@
@@ -4681,12 +4715,12 @@ index 000000000..121695bfd
 +import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 +import type { PackagingPath } from '@/lib/hrm/install-experience';
 +
-+export function usePackagingCapabilities(): { path: PackagingPath; startupBeta: boolean; deployDates: boolean } {
++export function usePackagingCapabilities(): { path: PackagingPath; startupBeta: boolean; deployDates: boolean; timedSnooze: boolean } {
 +  const { isAuthenticated, getAccessToken } = useMicrosoftAuth();
-+  const [capabilities, setCapabilities] = useState<{ path: PackagingPath; startupBeta: boolean; deployDates: boolean }>({ path: 'unknown', startupBeta: false, deployDates: false });
++  const [capabilities, setCapabilities] = useState<{ path: PackagingPath; startupBeta: boolean; deployDates: boolean; timedSnooze: boolean }>({ path: 'unknown', startupBeta: false, deployDates: false, timedSnooze: false });
 +  useEffect(() => {
 +    let active = true;
-+    setCapabilities({ path: 'unknown', startupBeta: false, deployDates: false });
++    setCapabilities({ path: 'unknown', startupBeta: false, deployDates: false, timedSnooze: false });
 +    if (!isAuthenticated || typeof getAccessToken !== 'function') return;
 +    void (async () => {
 +      try {
@@ -4695,7 +4729,7 @@ index 000000000..121695bfd
 +        const response = await fetch('/api/hrm/packaging-capabilities', { headers: { Authorization: `Bearer ${token}` } });
 +        if (!response.ok || response.redirected) return;
 +        const value = await response.json();
-+        if (active && ['github', 'local', 'unavailable'].includes(value.path)) setCapabilities({ path: value.path, startupBeta: value.startupBeta === true, deployDates: value.deployDates === true });
++        if (active && ['github', 'local', 'unavailable'].includes(value.path)) setCapabilities({ path: value.path, startupBeta: value.startupBeta === true, deployDates: value.deployDates === true, timedSnooze: value.timedSnooze === true });
 +      } catch { /* Unknown is deliberately not treated as full capability. */ }
 +    })();
 +    return () => { active = false; };
@@ -4764,10 +4798,10 @@ index 000000000..a71beee84
 +});
 diff --git a/lib/hrm/install-experience.ts b/lib/hrm/install-experience.ts
 new file mode 100644
-index 000000000..09f75e68f
+index 000000000..11ba4f554
 --- /dev/null
 +++ b/lib/hrm/install-experience.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,55 @@
 +import type { PSADTConfig } from '@/types/psadt';
 +
 +export type PackagingPath = 'github' | 'local' | 'unavailable' | 'unknown';
@@ -4779,8 +4813,10 @@ index 000000000..09f75e68f
 +] as const;
 +
 +/** PSADT 4.1.8 persists one deadline; days plus a date do not form two bounds. */
-+export function installSettingsProblem(config: Pick<PSADTConfig, 'deployMode' | 'allowDefer' | 'deferDays' | 'deferDeadline' | 'installAfterRestartBeta'>, path: PackagingPath = 'github'): string | null {
-+  if (path === 'github' && !config.installAfterRestartBeta && config.deployMode === 'Auto' && config.allowDefer && Number(config.deferDays) > 0 && config.deferDeadline) {
++export function installSettingsProblem(config: Pick<PSADTConfig, 'deployMode' | 'allowDefer' | 'deferDays' | 'deferDeadline' | 'installAfterRestartBeta' | 'timedSnooze'>, path: PackagingPath = 'github'): string | null {
++  if (config.timedSnooze !== undefined && typeof config.timedSnooze !== 'boolean') return 'Invalid timed postponement setting.';
++  if (config.timedSnooze && config.deployMode === 'Auto' && config.allowDefer && !config.installAfterRestartBeta && path !== 'github') return 'Timed reminders require the paired GitHub packaging workflow.';
++  if (path === 'github' && !config.timedSnooze && !config.installAfterRestartBeta && config.deployMode === 'Auto' && config.allowDefer && Number(config.deferDays) > 0 && config.deferDeadline) {
 +    return 'Choose a day limit or a date deadline. The toolkit stores one deadline, so combining both can replace the day limit on a later attempt.';
 +  }
 +  return null;
@@ -6783,3 +6819,399 @@ index 000000000..4a8c8f4d9
 +  const { appId } = useParams<{ appId: string }>();
 +  return <AppWorkspace appId={appId} />;
 +}
+diff --git a/.github/scripts/timed-snooze/IntuneGet-TimedSnooze.ps1 b/.github/scripts/timed-snooze/IntuneGet-TimedSnooze.ps1
+new file mode 100644
+index 000000000..29982af27
+--- /dev/null
++++ b/.github/scripts/timed-snooze/IntuneGet-TimedSnooze.ps1
+@@ -0,0 +1,112 @@
++# PSADT 4.1.8, Windows PowerShell 5.1. No network, scheduled task or detection marker.
++# Persisted times are UTC Unix milliseconds. ISO strings are not stored: Windows PowerShell
++# keeps them as text, while PowerShell 7 turns them into DateTime values and drops the offset.
++function ConvertTo-IntuneGetSnoozeUnix {
++    param([datetimeoffset]$When)
++    $epoch = [datetimeoffset]::new(1970, 1, 1, 0, 0, 0, [timespan]::Zero)
++    return [long][math]::Round(($When.ToUniversalTime() - $epoch).TotalMilliseconds)
++}
++function ConvertTo-IntuneGetSnoozeTime {
++    param($Value)
++    if ($null -eq $Value -or $Value -eq '') { return $null }
++    if ($Value -is [datetimeoffset]) { return $Value }
++    if ($Value -is [long] -or $Value -is [int] -or $Value -is [double] -or $Value -is [decimal]) { return [datetimeoffset]::FromUnixTimeMilliseconds([long]$Value) }
++    $numeric = 0L
++    $text = [string]$Value
++    if ($text -match '^\d+$' -and [long]::TryParse($text, [ref]$numeric)) { return [datetimeoffset]::FromUnixTimeMilliseconds($numeric) }
++    if ($Value -is [datetime]) { throw 'Invalid timed postponement time.' }
++    return [datetimeoffset]::Parse($text, [cultureinfo]::InvariantCulture)
++}
++function Get-IntuneGetSnoozeDecision {
++    param($Config, $State, [datetimeoffset]$Now)
++    $started = ConvertTo-IntuneGetSnoozeTime $State.firstAttempt
++    if ($null -eq $started) { throw 'Invalid timed postponement history.' }
++    $deadline = [datetimeoffset]::MaxValue
++    if ($Config.days -gt 0) { $deadline = $started.AddDays($Config.days) }
++    if ($Config.deadline) {
++        $date = ConvertTo-IntuneGetSnoozeTime $Config.deadline
++        if ($date -lt $deadline) { $deadline = $date }
++    }
++    $next = ConvertTo-IntuneGetSnoozeTime $State.nextPrompt
++    $remaining = $Config.daysOnly -or ([int]$State.choices -lt [int]$Config.count)
++    $hour = $Now.AddHours(1)
++    # Tomorrow means 9 a.m. in this computer's local time zone, including DST.
++    $tomorrow = [datetimeoffset]([datetime]::SpecifyKind($Now.LocalDateTime.Date.AddDays(1).AddHours(9), [DateTimeKind]::Local))
++    [pscustomobject]@{
++        Deadline = $deadline
++        Waiting = $Now -lt $deadline -and $null -ne $next -and $Now -lt $next
++        Hour = $(if ($remaining -and $hour -le $deadline) { $hour } else { $null })
++        Tomorrow = $(if ($remaining -and $tomorrow -le $deadline) { $tomorrow } else { $null })
++    }
++}
++
++function Read-IntuneGetSnoozeState {
++    param([string]$Key)
++    # One atomic registry value; separate from actual application detection.
++    $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
++    try {
++        $entry = $registry.OpenSubKey("SOFTWARE\IntuneGet\TimedSnooze\$Key")
++        if (!$entry) { return $null }
++        try { $raw = $entry.GetValue('State', $null); if ($null -ne $raw) { return ($raw | ConvertFrom-Json) } }
++        finally { $entry.Dispose() }
++    } finally { $registry.Dispose() }
++}
++
++function Write-IntuneGetSnoozeState {
++    param([string]$Key, $State)
++    $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
++    try {
++        $entry = $registry.CreateSubKey("SOFTWARE\IntuneGet\TimedSnooze\$Key")
++        try { $entry.SetValue('State', ($State | ConvertTo-Json -Compress), [Microsoft.Win32.RegistryValueKind]::String) }
++        finally { $entry.Dispose() }
++    } finally { $registry.Dispose() }
++}
++
++function Invoke-IntuneGetTimedSnooze {
++    param([string]$EncodedConfig)
++    $config = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($EncodedConfig)) | ConvertFrom-Json
++    $mutex = [Threading.Mutex]::new($false, "Global\IntuneGet-Snooze-$($config.key)")
++    $locked = $false
++    $retry = $false
++    try {
++        try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
++        if (!$locked) { $retry = $true }
++        else {
++            $now = [datetimeoffset]::UtcNow
++            $state = Read-IntuneGetSnoozeState $config.key
++            if (!$state) {
++                $state = [pscustomobject]@{ firstAttempt = (ConvertTo-IntuneGetSnoozeUnix $now); choices = 0; nextPrompt = $null }
++                Write-IntuneGetSnoozeState $config.key $state
++            }
++            # Corrupt state must fail the install, never reset its budget.
++            if ($null -eq $state.choices -or [int]$state.choices -lt 0) { throw 'Invalid timed postponement history.' }
++            $null = ConvertTo-IntuneGetSnoozeTime $state.firstAttempt
++            $now = [datetimeoffset]::UtcNow
++            $decision = Get-IntuneGetSnoozeDecision $config $state $now
++            if ($decision.Waiting) { $retry = $true }
++            elseif (!$adtSession.IsSilent() -and !$adtSession.IsNonInteractive() -and ($decision.Hour -or $decision.Tomorrow)) {
++                $prompt = @{ Message = 'Install this app now, or choose when you can be reminded. Tomorrow means 9 a.m. on this computer. Reminders appear on a later Intune retry.'; ButtonLeftText = 'Install now'; NoExitOnTimeout = $true; Timeout = 600 }
++                if ($decision.Hour) { $prompt.ButtonMiddleText = 'Remind me in an hour' }
++                if ($decision.Tomorrow) { $prompt.ButtonRightText = 'Tomorrow' }
++                $choice = Show-ADTInstallationPrompt @prompt
++                $decision = Get-IntuneGetSnoozeDecision $config $state ([datetimeoffset]::UtcNow)
++                $selected = if ($choice -eq 'Remind me in an hour') { $decision.Hour } elseif ($choice -eq 'Tomorrow') { $decision.Tomorrow } else { $null }
++                if ($selected) {
++                    # Recheck elapsed time: a stale button cannot extend the bound.
++                    if ([datetimeoffset]::UtcNow -lt $selected -and [datetimeoffset]::UtcNow -lt $decision.Deadline) {
++                        $state.choices = [int]$state.choices + 1
++                        $state.nextPrompt = ConvertTo-IntuneGetSnoozeUnix $selected
++                        Write-IntuneGetSnoozeState $config.key $state
++                        $retry = $true
++                    }
++                } elseif ($choice -ne 'Install now') { $retry = $true }
++            }
++        }
++    } finally { if ($locked) { $mutex.ReleaseMutex() }; $mutex.Dispose() }
++    if ($retry) {
++        # 1602 is PSADT's defer code. The paired workflow maps it to retry when postponement is on.
++        # Exit even if the session call returns, so detection and the installer cannot run.
++        Close-ADTSession -ExitCode 1602
++        exit 1602
++    }
++}
+diff --git a/.github/scripts/timed-snooze/Prepare-TimedSnooze.ps1 b/.github/scripts/timed-snooze/Prepare-TimedSnooze.ps1
+new file mode 100644
+index 000000000..e3598a3df
+--- /dev/null
++++ b/.github/scripts/timed-snooze/Prepare-TimedSnooze.ps1
+@@ -0,0 +1,45 @@
++[CmdletBinding()]
++param([Parameter(Mandatory)][string]$PackageDirectory)
++$ErrorActionPreference = 'Stop'
++$config = if ($env:PSADT_CONFIG) { $env:PSADT_CONFIG | ConvertFrom-Json -AsHashtable } else { @{} }
++if (!$config.ContainsKey('timedSnooze') -or $config.timedSnooze -eq $false) { return }
++if ($config.timedSnooze -isnot [bool]) { throw 'Invalid timed postponement setting.' }
++if ($config.allowDefer -ne $true -or $config.deployMode -ne 'Auto' -or $config.installAfterRestartBeta -eq $true) { return }
++if ($env:INPUT_INSTALL_SCOPE -ne 'machine' -or $env:INPUT_INSTALLER_TYPE -notin @('msi','wix','exe','inno','nullsoft','burn')) { throw 'Timed postponement supports machine-wide MSI and EXE packages only.' }
++if ($config.customDetection -or $env:CURATED_RELEASE_ID) { throw 'Timed postponement requires automatic detection and an uncurated package.' }
++if ($env:ESP_PROFILES -and $env:ESP_PROFILES -ne '[]') { throw 'Timed postponement is unavailable during setup.' }
++if ($env:INPUT_JOB_ID -notmatch '^[0-9a-fA-F-]{36}$') { throw 'Timed postponement requires a stable packaging job identity.' }
++$days = 0
++if ($null -ne $config.deferDays) {
++    if ($config.deferDays -isnot [valuetype] -or $config.deferDays -ne [int]$config.deferDays -or $config.deferDays -lt 0 -or $config.deferDays -gt 365) { throw 'Invalid postponement days.' }
++    $days = [int]$config.deferDays
++}
++$count = 3
++if ($null -ne $config.deferTimes) {
++    if ($config.deferTimes -isnot [valuetype] -or $config.deferTimes -ne [int]$config.deferTimes -or $config.deferTimes -lt 0 -or $config.deferTimes -gt 1000) { throw 'Invalid postponement count.' }
++    $count = [int]$config.deferTimes
++}
++if ($config.deferByDaysOnly -eq $true -and $days -lt 1) { throw 'Day-only postponement requires a day limit.' }
++$deadlineUnix = $null
++if ($config.deferDeadline) {
++    if ($config.deferDeadline -isnot [string] -or $config.deferDeadline -notmatch '^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})?)?$') { throw 'Invalid postponement deadline.' }
++    $parsedDeadline = [datetimeoffset]::Parse($config.deferDeadline, [cultureinfo]::InvariantCulture)
++    $epoch = [datetimeoffset]::new(1970, 1, 1, 0, 0, 0, [timespan]::Zero)
++    $deadlineUnix = [long][math]::Round(($parsedDeadline.ToUniversalTime() - $epoch).TotalMilliseconds)
++}
++$sha = [Security.Cryptography.SHA256]::Create()
++try { $key = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($env:INPUT_JOB_ID.ToLowerInvariant())) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
++$encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{ key = $key; count = $count; days = $days; daysOnly = ($config.deferByDaysOnly -eq $true); deadline = $deadlineUnix } | ConvertTo-Json -Compress)))
++$scriptPath = Join-Path $PackageDirectory 'Invoke-AppDeployToolkit.ps1'
++$content = Get-Content -LiteralPath $scriptPath -Raw
++# Fail closed on a changed generator; touch only the installation welcome.
++$pattern = '(?m)^([ \t]*)Show-ADTInstallationWelcome[^\r\n]*-AllowDefer[^\r\n]*(?=\r?$)'
++$welcomeMatches = [regex]::Matches($content, $pattern)
++if ($welcomeMatches.Count -ne 1) { throw 'The generator no longer has exactly one postponement welcome.' }
++$welcome = $welcomeMatches[0].Value -replace ' -AllowDefer(CloseProcesses)?\b', '' -replace ' -DeferTimes \d+\b', '' -replace ' -DeferDays \d+\b', '' -replace " -DeferDeadline '[^']*'", ''
++# A bare welcome with no close/disk checks is unnecessary and can add an empty prompt.
++if ($welcome -notmatch ' -CloseProcesses\b| -CheckDiskSpace\b') { $welcome = '' }
++$replacement = "    . `"`$PSScriptRoot\IntuneGet-TimedSnooze.ps1`"`r`n    Invoke-IntuneGetTimedSnooze '$encoded'`r`n$welcome"
++$content = $content.Remove($welcomeMatches[0].Index, $welcomeMatches[0].Length).Insert($welcomeMatches[0].Index, $replacement)
++Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'IntuneGet-TimedSnooze.ps1') -Destination $PackageDirectory
++[IO.File]::WriteAllText($scriptPath, $content, [Text.UTF8Encoding]::new($true))
+diff --git a/lib/hrm/timed-snooze.ts b/lib/hrm/timed-snooze.ts
+new file mode 100644
+index 000000000..976e904bb
+--- /dev/null
++++ b/lib/hrm/timed-snooze.ts
+@@ -0,0 +1,15 @@
++import type { PSADTConfig } from '@/types/psadt';
++import { timedSnoozeSupported } from './packaging-capabilities';
++
++/** Final dispatch validation; a browser capability response never authorizes packaging. */
++export function timedSnoozeProblem(config: Partial<PSADTConfig>, input: { installScope?: string; installerType: string; sourceType?: string; espProfiles?: string }): string | null {
++  if (config.timedSnooze === undefined || config.timedSnooze === false) return null;
++  if (config.timedSnooze !== true) return 'Invalid timed postponement setting.';
++  if (config.deployMode !== 'Auto' || !config.allowDefer || config.installAfterRestartBeta) return null;
++  if (!timedSnoozeSupported()) return 'Timed reminders require a verified paired packaging workflow.';
++  if (input.installScope !== 'machine' || !['msi', 'wix', 'exe', 'inno', 'nullsoft', 'burn'].includes(input.installerType.toLowerCase()) || input.sourceType === 'curated' || config.customDetection || (input.espProfiles && input.espProfiles !== '[]')) return 'Timed reminders support machine-wide MSI and EXE apps with automatic detection, without Curated settings or setup profiles.';
++  if (config.deferTimes !== undefined && (!Number.isInteger(config.deferTimes) || config.deferTimes < 0 || config.deferTimes > 1000)) return 'Use a postponement count from 0 to 1000.';
++  if (config.deferDays !== undefined && (!Number.isInteger(config.deferDays) || config.deferDays < 0 || config.deferDays > 365)) return 'Use a day limit from 0 to 365.';
++  if (config.deferByDaysOnly && !config.deferDays) return 'Day-only postponement requires a positive day limit.';
++  return null;
++}
+diff --git a/packager/tests/timed-snooze.fixture.ps1 b/packager/tests/timed-snooze.fixture.ps1
+new file mode 100644
+index 000000000..066b69938
+--- /dev/null
++++ b/packager/tests/timed-snooze.fixture.ps1
+@@ -0,0 +1,72 @@
++param([string]$Runtime, [string]$StateFile, [string]$Action = 'boundaries')
++$ErrorActionPreference = 'Stop'
++. $Runtime
++function Assert($Condition, $Message) { if (!$Condition) { throw $Message } }
++if ($Action -eq 'boundaries') {
++    $now = [datetimeoffset]'2026-11-25T12:00:00Z'
++    $config = [pscustomobject]@{ days = 3; deadline = $null; daysOnly = $false; count = 3 }
++    $state = [pscustomobject]@{ firstAttempt = (ConvertTo-IntuneGetSnoozeUnix $now); choices = 0; nextPrompt = $null }
++    $d = Get-IntuneGetSnoozeDecision $config $state $now
++    Assert ($null -ne $d.Hour -and $null -ne $d.Tomorrow) 'Both choices before deadline'
++    $config.deadline = $now.AddHours(1).ToString('o')
++    Assert ($null -ne (Get-IntuneGetSnoozeDecision $config $state $now).Hour) 'Exact one-hour boundary'
++    $config.deadline = $now.AddHours(1).AddTicks(-1).ToString('o')
++    Assert ($null -eq (Get-IntuneGetSnoozeDecision $config $state $now).Hour) 'One tick too short'
++    $config.deadline = $now.ToString('o')
++    $d = Get-IntuneGetSnoozeDecision $config $state $now
++    Assert (!$d.Hour -and !$d.Tomorrow -and !$d.Waiting) 'At deadline no choice'
++    $config.deadline = $now.AddDays(5).ToString('o')
++    Assert ((Get-IntuneGetSnoozeDecision $config $state $now).Deadline -eq $now.AddDays(3)) 'Earlier relative bound wins'
++    $config.deadline = $now.AddDays(1).ToString('o')
++    Assert ((Get-IntuneGetSnoozeDecision $config $state $now).Deadline -eq $now.AddDays(1)) 'Earlier absolute bound wins'
++    $config.deadline = $null
++    $state.choices = 3
++    $state.nextPrompt = ConvertTo-IntuneGetSnoozeUnix $now.AddHours(1)
++    $d = Get-IntuneGetSnoozeDecision $config $state $now
++    Assert (!$d.Hour -and !$d.Tomorrow -and $d.Waiting) 'Final choice retains promised wait'
++    Assert (!(Get-IntuneGetSnoozeDecision $config $state $now.AddHours(1)).Waiting) 'Prompt eligible at exact saved time'
++    $config.daysOnly = $true
++    Assert ($null -ne (Get-IntuneGetSnoozeDecision $config $state $now).Hour) 'Day-only ignores choice count'
++    $config.daysOnly = $false
++    $config.count = 0
++    $state.choices = 0
++    Assert (!(Get-IntuneGetSnoozeDecision $config $state $now).Hour) 'Zero count has no reminders'
++    $config.count = 3
++    $state.firstAttempt = ConvertTo-IntuneGetSnoozeUnix $now.AddDays(-4)
++    Assert (!(Get-IntuneGetSnoozeDecision $config $state $now).Waiting) 'Expired day bound overrides wait'
++    $state.firstAttempt = ConvertTo-IntuneGetSnoozeUnix $now
++    $config.deadline = $now.AddDays(-1).ToString('o')
++    Assert (!(Get-IntuneGetSnoozeDecision $config $state $now).Waiting) 'Expired date overrides wait'
++    $config.deadline = $null
++    $config.days = 3
++    $state.choices = 2
++    $state.nextPrompt = $null
++    Assert ($null -ne (Get-IntuneGetSnoozeDecision $config $state $now).Hour) 'One count remains'
++    $config.deadline = $null
++    $config.days = 0
++    $state.choices = 0
++    $state.nextPrompt = $null
++    $tomorrow = (Get-IntuneGetSnoozeDecision $config $state $now).Tomorrow
++    Assert ($tomorrow.LocalDateTime.Hour -eq 9 -and $tomorrow.LocalDateTime.Date -eq $now.LocalDateTime.Date.AddDays(1)) 'Tomorrow is local 9 a.m.'
++    $config.deadline = $tomorrow.AddTicks(-1).ToString('o')
++    Assert ($null -eq (Get-IntuneGetSnoozeDecision $config $state $now).Tomorrow) 'Tomorrow past the earlier bound is hidden'
++    $config.deadline = $tomorrow.ToString('o')
++    Assert ($null -ne (Get-IntuneGetSnoozeDecision $config $state $now).Tomorrow) 'Tomorrow on the exact bound is offered'
++    Write-Output 'boundaries passed'
++    return
++}
++# Harmless persistence adapters model independent process restarts/offline retries.
++# The real registry writer is separately source-checked; no application installer runs.
++function Read-IntuneGetSnoozeState { param($Key); if (Test-Path $StateFile) { Get-Content $StateFile -Raw | ConvertFrom-Json } }
++function Write-IntuneGetSnoozeState { param($Key, $State); [IO.File]::WriteAllText($StateFile, ($State | ConvertTo-Json -Compress)) }
++$script:prompts = 0
++function Show-ADTInstallationPrompt { param($Message,$ButtonLeftText,$ButtonMiddleText,$ButtonRightText,$NoExitOnTimeout,$Timeout); $script:prompts++; if ($Action -eq 'choose') { return 'Remind me in an hour' }; if ($Action -eq 'tomorrow') { return 'Tomorrow' }; if ($Action -eq 'install') { return 'Install now' }; return 'Timeout' }
++function Close-ADTSession { param($ExitCode); throw "Retry:$ExitCode" }
++$adtSession = [pscustomobject]@{ silent = ($Action -eq 'silent' -or $Action -eq 'silent-retry') }
++$adtSession | Add-Member ScriptMethod IsSilent { return $this.silent }
++$adtSession | Add-Member ScriptMethod IsNonInteractive { return $false }
++$config = @{ key = 'harmless-fixture'; count = 1; days = 3; daysOnly = $false; deadline = $null }
++$encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($config | ConvertTo-Json -Compress)))
++$retry = $false
++try { Invoke-IntuneGetTimedSnooze $encoded } catch { if ($_.Exception.Message -eq 'Retry:1602') { $retry = $true } else { throw } }
++[pscustomobject]@{ retry = $retry; prompts = $script:prompts; state = (Read-IntuneGetSnoozeState 'harmless-fixture') } | ConvertTo-Json -Compress
+diff --git a/packager/tests/timed-snooze.test.ts b/packager/tests/timed-snooze.test.ts
+new file mode 100644
+index 000000000..d4257fb6c
+--- /dev/null
++++ b/packager/tests/timed-snooze.test.ts
+@@ -0,0 +1,122 @@
++import { describe, it, expect, afterEach } from 'vitest';
++import { execFileSync } from 'node:child_process';
++import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, copyFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join, resolve } from 'node:path';
++import { timedSnoozeProblem } from '../../lib/hrm/timed-snooze';
++import { installSettingsProblem } from '../../lib/hrm/install-experience';
++import { DEFAULT_PSADT_CONFIG } from '../../types/psadt';
++const runtime = resolve('.github/scripts/timed-snooze/IntuneGet-TimedSnooze.ps1');
++const prepare = resolve('.github/scripts/timed-snooze/Prepare-TimedSnooze.ps1');
++const fixture = resolve('packager/tests/timed-snooze.fixture.ps1');
++const roots: string[] = [];
++const scratch = () => { const root = mkdtempSync(join(tmpdir(), 'timed-snooze-')); roots.push(root); return root; };
++afterEach(() => { roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })); delete process.env.HRM_TIMED_SNOOZE_CAPABILITY; });
++const run = (file: string, action: string) => JSON.parse(execFileSync('pwsh', ['-NoProfile', '-File', fixture, '-Runtime', runtime, '-StateFile', file, '-Action', action], { encoding: 'utf8' }));
++// Each case starts PowerShell several times; allow for a busy machine.
++describe('timed snooze runtime', { timeout: 60_000 }, () => {
++  it('checks exact deadline, day/date, count and tomorrow boundaries', () => {
++    expect(execFileSync('pwsh', ['-NoProfile', '-File', fixture, '-Runtime', runtime], { encoding: 'utf8' })).toContain('boundaries passed');
++  });
++  it('retains the final explicit choice across independent retries, silent retries and offline restart', () => {
++    const file = join(scratch(), 'state.json');
++    const chosen = run(file, 'choose');
++    expect(chosen.retry).toBe(true); expect(chosen.state.choices).toBe(1);
++    for (const action of ['retry', 'silent-retry', 'retry']) {
++      const result = run(file, action);
++      expect(result.retry).toBe(true); expect(result.prompts).toBe(0); expect(result.state).toEqual(chosen.state);
++    }
++    writeFileSync(file, JSON.stringify({ ...chosen.state, nextPrompt: Date.now() - 1000 }));
++    const due = run(file, 'retry');
++    expect(due.retry).toBe(false); expect(due.prompts).toBe(0); expect(due.state.choices).toBe(1);
++  });
++  it('does not count timeout, Install now or silent attempts', () => {
++    for (const action of ['timeout', 'install', 'silent']) {
++      const result = run(join(scratch(), 'state.json'), action);
++      expect(result.state.choices).toBe(0); expect(result.state.nextPrompt).toBeNull();
++      expect(result.retry).toBe(action === 'timeout'); expect(result.prompts).toBe(action === 'silent' ? 0 : 1);
++    }
++  });
++  it('persists tomorrow and fails closed on corrupt history', () => {
++    const file = join(scratch(), 'state.json');
++    const result = run(file, 'tomorrow');
++    expect(result.retry).toBe(true); expect(new Date(result.state.nextPrompt).getHours()).toBe(9);
++    writeFileSync(file, '{broken');
++    expect(() => run(file, 'retry')).toThrow();
++  });
++  it('expires a stored reminder at the day bound', () => {
++    const file = join(scratch(), 'state.json');
++    writeFileSync(file, JSON.stringify({ firstAttempt: Date.now() - 4 * 86400000, nextPrompt: Date.now() + 3600000, choices: 1 }));
++    const result = run(file, 'retry'); expect(result.retry).toBe(false); expect(result.prompts).toBe(0);
++  });
++});
++
++describe('packaging and defaults', { timeout: 60_000 }, () => {
++  const config = { timedSnooze: true, allowDefer: true, deployMode: 'Auto' as const, deferTimes: 3, deferDays: 3 };
++  const input = { installScope: 'machine', installerType: 'exe' };
++  it('requires an operator attestation and gates unsupported package paths', () => {
++    expect(timedSnoozeProblem(config, input)).toContain('verified');
++    process.env.HRM_TIMED_SNOOZE_CAPABILITY = 'timed-snooze-v1';
++    expect(timedSnoozeProblem(config, input)).toBeNull();
++    for (const change of [{ installScope: 'user' }, { installerType: 'msix' }, { sourceType: 'curated' }, { espProfiles: '["setup"]' }]) expect(timedSnoozeProblem(config, { ...input, ...change })).toContain('machine-wide');
++    expect(timedSnoozeProblem({ ...config, customDetection: true }, input)).toContain('machine-wide');
++    expect(installSettingsProblem(config, 'local')).toContain('paired');
++  });
++  it('keeps old defaults and saved inactive values', () => {
++    expect(DEFAULT_PSADT_CONFIG.timedSnooze).not.toBe(true);
++    expect(DEFAULT_PSADT_CONFIG.allowDefer).toBe(false);
++    expect(DEFAULT_PSADT_CONFIG.deployMode).toBe('Silent');
++    expect(timedSnoozeProblem({}, input)).toBeNull();
++    expect(timedSnoozeProblem({ ...config, deployMode: 'Silent' }, input)).toBeNull();
++    expect(timedSnoozeProblem({ ...config, installAfterRestartBeta: true }, input)).toBeNull();
++    expect(installSettingsProblem({ ...config, timedSnooze: undefined, deferDeadline: '2027-01-01' })).toContain('one deadline');
++    expect(installSettingsProblem({ ...config, deferDeadline: '2027-01-01' })).toBeNull();
++    const runtimeText = readFileSync(runtime, 'utf8');
++    expect(runtimeText).toContain('exit 1602');
++    expect(runtimeText).not.toMatch(/Set-ADTDetection|Start-ADTMsiProcess|exit 0/);
++  });
++  it('transforms only the installation welcome and leaves detection and uninstall intact', () => {
++    const root = scratch();
++    const source = "function Install-ADTDeployment\r\n{\r\n    Show-ADTInstallationWelcome -AllowDeferCloseProcesses -CloseProcesses $adtSession.AppProcessesToClose -CloseProcessesCountdown 300 -DeferTimes 3 -DeferDays 3 -DeferDeadline '2027-01-01' -BlockExecution\r\n    INSTALL_AND_DETECT\r\n}\r\nfunction Uninstall-ADTDeployment\r\n{\r\n    Show-ADTInstallationWelcome -CloseProcesses $adtSession.AppProcessesToClose\r\n}\r\n";
++    const target = join(root, 'Invoke-AppDeployToolkit.ps1'); writeFileSync(target, source);
++    const env = { ...process.env, PSADT_CONFIG: JSON.stringify(config), INPUT_JOB_ID: '12345678-1234-1234-1234-123456789abc', INPUT_INSTALL_SCOPE: 'machine', INPUT_INSTALLER_TYPE: 'exe', ESP_PROFILES: '[]' };
++    execFileSync('pwsh', ['-NoProfile', '-File', prepare, '-PackageDirectory', root], { env });
++    const transformed = readFileSync(target, 'utf8');
++    expect(transformed).toContain('Invoke-IntuneGetTimedSnooze'); expect(transformed).not.toContain('-AllowDefer'); expect(transformed).not.toContain('-DeferTimes');
++    expect(transformed).toContain('-CloseProcessesCountdown 300'); expect(transformed).toContain('-BlockExecution'); expect(transformed).toContain('INSTALL_AND_DETECT');
++    expect(transformed.slice(transformed.indexOf('function Uninstall'))).toBe(source.slice(source.indexOf('function Uninstall')));
++    expect(readFileSync(join(root, 'IntuneGet-TimedSnooze.ps1'), 'utf8')).toBe(readFileSync(runtime, 'utf8'));
++    const off = join(scratch(), 'Invoke-AppDeployToolkit.ps1'); writeFileSync(off, source);
++    execFileSync('pwsh', ['-NoProfile', '-File', prepare, '-PackageDirectory', resolve(off, '..')], { env: { ...env, PSADT_CONFIG: '{}' } });
++    expect(readFileSync(off, 'utf8')).toBe(source);
++  });
++  it('matches the pinned generator welcome lines and leaves detection in place', () => {
++    const install = '    # Show installation welcome dialog (for deferrals and/or close prompts)\r\n    Show-ADTInstallationWelcome -CloseProcesses $adtSession.AppProcessesToClose -AllowDeferCloseProcesses -CloseProcessesCountdown 300 -DeferTimes 3 -DeferDeadline \'2027-01-01\' -DeferDays 3 -BlockExecution -CheckDiskSpace\r\n    Start-ADTMsiProcess\r\n    # detection stays here\r\n';
++    const uninstall = '    Show-ADTInstallationWelcome -CloseProcesses $adtSession.AppProcessesToClose\r\n';
++    const deferOnly = '    Show-ADTInstallationWelcome -AllowDefer -DeferTimes 3 -DeferDays 3\r\n    Start-ADTMsiProcess\r\n';
++    const dayOnly = '    Show-ADTInstallationWelcome -AllowDefer -DeferDays 3\r\n    Start-ADTMsiProcess\r\n';
++    const env = { ...process.env, PSADT_CONFIG: JSON.stringify(config), INPUT_JOB_ID: '12345678-1234-1234-1234-123456789abc', INPUT_INSTALL_SCOPE: 'machine', INPUT_INSTALLER_TYPE: 'msi', ESP_PROFILES: '[]' };
++    const apply = (body: string) => {
++      const root = scratch();
++      const target = join(root, 'Invoke-AppDeployToolkit.ps1');
++      writeFileSync(target, `function Install-ADTDeployment\r\n{\r\n${body}}\r\nfunction Uninstall-ADTDeployment\r\n{\r\n${uninstall}}\r\n`);
++      execFileSync('pwsh', ['-NoProfile', '-File', prepare, '-PackageDirectory', root], { env });
++      return readFileSync(target, 'utf8');
++    };
++    const withClose = apply(install);
++    expect(withClose).toContain('Invoke-IntuneGetTimedSnooze');
++    expect(withClose).toContain('-CloseProcessesCountdown 300');
++    expect(withClose).toContain('-CheckDiskSpace');
++    expect(withClose).not.toContain('-AllowDefer');
++    expect(withClose).not.toContain('-DeferTimes');
++    expect(withClose).toContain('Start-ADTMsiProcess');
++    expect(withClose).toContain('# detection stays here');
++    expect(withClose.slice(withClose.indexOf('function Uninstall'))).toContain(uninstall.trim());
++    for (const body of [deferOnly, dayOnly]) {
++      const transformed = apply(body);
++      expect(transformed).toContain('Invoke-IntuneGetTimedSnooze');
++      expect(transformed).not.toContain('Show-ADTInstallationWelcome -AllowDefer');
++      expect(transformed).toContain('Start-ADTMsiProcess');
++    }
++  });
++});

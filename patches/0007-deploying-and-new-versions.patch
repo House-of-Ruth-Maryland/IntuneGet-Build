@@ -159,7 +159,7 @@ index 93f7400e8..b1825c5ed 100644
  'use client';
 +import { appWorkspaceUrl, attemptWorkspaceId } from '@/lib/hrm/rollout-workspace';
 +import {ReplacementDeadlineReview} from '@/components/hrm/ReplacementDeadlineReview';
- 
+
 +import { DEPLOYMENT_FILTERS, deploymentFilter, deploymentCounts, clearableDeploymentStatuses, matchesDeploymentFilter, isActiveDeployment, isTerminalDeployment, hasNewlyFinishedDeployment, DEPLOYMENT_FINISHED_QUERY_KEYS, type DeploymentFilter } from '@/lib/hrm/deployment-status';
 +import { useQueryClient } from '@tanstack/react-query';
 +import { isNewerVersion } from '@/lib/hrm/new-version';
@@ -175,7 +175,7 @@ index 93f7400e8..b1825c5ed 100644
 +import { PageHeader, AnimatedEmptyState, SkeletonCard, SkeletonGrid } from '@/components/dashboard';
  import type { PackageAssignment } from '@/types/upload';
  import type { CustomerQaStatus } from '@/types/customer-qa';
- 
+
 @@ -78,6 +84,7 @@ interface PackagingJob {
    updated_at: string;
    packaging_started_at?: string;
@@ -187,7 +187,7 @@ index 93f7400e8..b1825c5ed 100644
 @@ -106,6 +113,11 @@ function formatRelativeTime(dateStr: string): string {
    return new Date(dateStr).toLocaleDateString();
  }
- 
+
 +// HRM item 105: deployments load 50 at a time.
 +const DEPLOYMENT_PAGE_SIZE = 50;
 +// The server stops at 2,000 in one list (MAX_JOB_LIST_LIMIT in app/api/package/route.ts).
@@ -218,14 +218,14 @@ index 93f7400e8..b1825c5ed 100644
 +  const [jobLimit, setJobLimit] = useState(DEPLOYMENT_PAGE_SIZE);
 +  const [hasMoreJobs, setHasMoreJobs] = useState(false);
 +  const [isLoadingMore, setIsLoadingMore] = useState(false);
- 
+
    const jobsRequest = useRef<AbortController | null>(null);
 -  useEffect(() => () => { jobsRequest.current?.abort(); jobsRequest.current = null; }, [viewScope, isMspUser, selectedTenantId, user?.id, user?.tenantId]);
 +  // HRM patch 0049: when a watched job finishes, refresh App updates, Home and Inventory straight away.
 +  const queryClient = useQueryClient();
 +  const lastJobs = useRef<PackagingJob[]>([]);
 +  useEffect(() => () => { jobsRequest.current?.abort(); jobsRequest.current = null; }, [viewScope, jobLimit, isMspUser, selectedTenantId, user?.id, user?.tenantId]);
- 
+
    const fetchJobs = useCallback(async (showRefreshing = false) => {
      if (!user?.id || jobsRequest.current) return;
 @@ -156,7 +173,7 @@ export default function UploadsPage() {
@@ -238,7 +238,7 @@ index 93f7400e8..b1825c5ed 100644
          signal: controller.signal,
          headers: {
 @@ -184,7 +201,13 @@ export default function UploadsPage() {
- 
+
        const data = await response.json();
        if (controller.signal.aborted) return;
 -      setJobs(data.jobs || []);
@@ -261,7 +261,7 @@ index 93f7400e8..b1825c5ed 100644
      }
 -  }, [user?.id, getAccessToken, viewScope, isMspUser, selectedTenantId]);
 +  }, [user?.id, getAccessToken, viewScope, jobLimit, isMspUser, selectedTenantId, queryClient]);
- 
+
    // Initial load
    useEffect(() => {
 @@ -209,7 +233,7 @@ export default function UploadsPage() {
@@ -271,12 +271,12 @@ index 93f7400e8..b1825c5ed 100644
 -      ['blocked_upstream', 'awaiting_qa', 'queued', 'packaging', 'uploading'].includes(job.status)
 +      isActiveDeployment(job.status)
      );
- 
+
      if (!hasActiveJobs || sessionExpired) return;
 @@ -234,29 +258,37 @@ export default function UploadsPage() {
      }
    };
- 
+
 +  const handleScopeChange = (scope: 'mine' | 'tenant') => {
 +    if (scope === viewScope) return;
 +    setJobLimit(DEPLOYMENT_PAGE_SIZE);
@@ -292,7 +292,7 @@ index 93f7400e8..b1825c5ed 100644
    const handleRefresh = () => {
      fetchJobs(true);
    };
- 
+
 +  const abortJobsRead = () => {
 +    jobsRequest.current?.abort();
 +    jobsRequest.current = null;
@@ -301,7 +301,7 @@ index 93f7400e8..b1825c5ed 100644
    const handleCancelJob = async (jobId: string, dismiss?: boolean) => {
      const accessToken = await getAccessToken();
      if (!accessToken) return;
- 
+
 -    // Optimistic UI update: immediately update state so the dialog closes fast
 -    const previousJobs = jobs;
 -    if (dismiss) {
@@ -323,13 +323,13 @@ index 93f7400e8..b1825c5ed 100644
 +    const previousJob = jobs.find(job => job.id === jobId);
 +    if (dismiss) setJobs(current => current.filter(job => job.id !== jobId));
 +    abortJobsRead();
- 
+
      // Fire the API call in the background
      try {
 @@ -278,13 +310,15 @@ export default function UploadsPage() {
          throw new Error(`Failed to cancel job (${response.status})`);
        }
- 
+
 -      // Silently sync with server to pick up any fields set by the backend
 -      fetchJobs();
 +      // Discard reads started before the mutation and reload authoritative status.
@@ -345,7 +345,7 @@ index 93f7400e8..b1825c5ed 100644
 +      setCancellingJobId(current => current === jobId ? null : current);
      }
    };
- 
+
 @@ -300,7 +334,7 @@ export default function UploadsPage() {
            'Content-Type': 'application/json',
            Authorization: `Bearer ${accessToken}`,
@@ -353,12 +353,12 @@ index 93f7400e8..b1825c5ed 100644
 -        body: JSON.stringify({}),
 +        body: JSON.stringify({ statuses: clearStatuses }),
        });
- 
+
        if (!response.ok) {
 @@ -312,6 +346,7 @@ export default function UploadsPage() {
          throw new Error(`Failed to clear history (${response.status})`);
        }
- 
+
 +      abortJobsRead();
        await fetchJobs();
      } catch (err) {
@@ -366,7 +366,7 @@ index 93f7400e8..b1825c5ed 100644
 @@ -363,35 +398,18 @@ export default function UploadsPage() {
      }
    };
- 
+
 -  const filteredJobs = jobs.filter((job) => {
 -    switch (filter) {
 -      case 'active':
@@ -396,7 +396,7 @@ index 93f7400e8..b1825c5ed 100644
 +  const clearLabel = ({ all: 'Clear history', active: 'Clear history', completed: 'Clear completed history', failed: 'Clear failed history', cancelled: 'Clear cancelled history' })[filter];
 +  const hasClearableJobs = jobs.some(job => job.user_id === user?.id && clearStatuses.includes(job.status));
 +  const filterButtons = DEPLOYMENT_FILTERS;
- 
+
    if (isLoading) {
      return (
        <div className="space-y-6">
@@ -471,7 +471,7 @@ index 93f7400e8..b1825c5ed 100644
 @@ -510,61 +528,20 @@ export default function UploadsPage() {
          )}
        </AnimatePresence>
- 
+
 -      {/* Stats */}
 -      <StatCardGrid columns={4}>
 -        <AnimatedStatCard
@@ -545,7 +545,7 @@ index 93f7400e8..b1825c5ed 100644
 +          </p>
 +        )}
        </motion.div>
- 
+
        {/* Filters */}
 @@ -583,24 +565,22 @@ export default function UploadsPage() {
          animate={{ opacity: 1 }}
@@ -651,7 +651,7 @@ index 93f7400e8..b1825c5ed 100644
 +  canManage: boolean;
  }) {
    const prefersReducedMotion = useReducedMotion();
- 
+
 @@ -725,7 +722,8 @@ function UploadJobCard({
      },
      uploading: {
@@ -673,7 +673,7 @@ index 93f7400e8..b1825c5ed 100644
        border: 'border-l-status-warning',
      },
    };
- 
+
 -  const config = statusConfig[job.status] || statusConfig.queued;
 +  const workspaceId = attemptWorkspaceId(job);
 +  const config = job.error_code==='EXPIRED_ASSIGNMENT_DEADLINE_REVIEW_REQUIRED' ? {...statusConfig.queued,label:'Paused for IT',color:'text-status-warning',bg:'bg-status-warning/10',border:'border-l-status-warning'} : statusConfig[job.status] || statusConfig.queued;
@@ -688,7 +688,7 @@ index 93f7400e8..b1825c5ed 100644
 +  const isCancellable = isActiveDeployment(job.status);
 +  const isDismissable = isTerminalDeployment(job.status);
 +  const canRemove = canManage && (isCancellable || isDismissable);
- 
+
    const itemVariants = {
      hidden: { opacity: 0, y: prefersReducedMotion ? 0 : 20 },
 @@ -819,9 +818,9 @@ function UploadJobCard({
@@ -770,7 +770,7 @@ index 93f7400e8..b1825c5ed 100644
                    </AlertDialogContent>
 @@ -1004,7 +997,9 @@ function UploadJobCard({
            )}
- 
+
            {/* Retry button for failures */}
 +          {canManage && job.error_code==='EXPIRED_ASSIGNMENT_DEADLINE_REVIEW_REQUIRED' && !job.github_run_id && !job.upload_started_at && !job.intunewin_url && <ReplacementDeadlineReview jobId={job.id}/>}
              {['failed', 'qa_failed'].includes(job.status) &&
@@ -839,7 +839,7 @@ index 93f7400e8..b1825c5ed 100644
 @@ -1108,6 +1145,7 @@ function UploadJobCard({
              ) : null;
            })()}
- 
+
 +          {workspaceId && <Link href={appWorkspaceUrl(workspaceId)} className="mt-3 inline-block text-sm text-accent-cyan hover:underline">Open app workspace</Link>}
            {/* Success - deployed to Intune */}
            {job.intune_app_url && job.status !== 'duplicate_skipped' && (
@@ -1343,7 +1343,7 @@ index ab4fa8130..e12c1df4c 100644
 --- a/app/api/package/callback/route.test.ts
 +++ b/app/api/package/callback/route.test.ts
 @@ -12,7 +12,7 @@ import { POST } from './route';
- 
+
  const jobId = '4a4f09e2-cc56-4ad2-a264-38b8f91e79c7';
  const send = (runId: string | undefined, attemptId?: string, status = 'packaging', extra: Record<string, unknown> = {}) => {
 -  const body = JSON.stringify({ jobId, status, runId, attemptId, ...extra });
@@ -1361,7 +1361,7 @@ index 124c4d9ed..690f8b0ae 100644
   * Package Callback API Route
   * Receives results from GitHub Actions packaging workflow
 @@ -6,11 +7,14 @@
- 
+
  import { NextRequest, NextResponse } from 'next/server';
  import { getDatabase } from '@/lib/db';
 +import { versionSyncErrorCode, type VersionSyncCode } from '@/lib/hrm/version-sync-health';
@@ -1397,7 +1397,7 @@ index 124c4d9ed..690f8b0ae 100644
          ignored: true,
 @@ -91,6 +101,9 @@ export async function POST(request: NextRequest) {
      }
- 
+
      // Handle deployed status
 +    if (data.status === 'uploading' && !currentJob.upload_started_at) {
 +      updateData.upload_started_at = new Date().toISOString();
@@ -1418,7 +1418,7 @@ index 124c4d9ed..690f8b0ae 100644
 @@ -184,6 +200,10 @@ export async function POST(request: NextRequest) {
        }
      }
- 
+
 +    if (updatedJob.status === 'deployed') {
 +      try { await reconcileDiscoveryClaim(updatedJob, db); } catch { console.warn('Discovery link reconciliation deferred'); }
 +    }
@@ -1429,7 +1429,7 @@ index 124c4d9ed..690f8b0ae 100644
 @@ -233,6 +253,37 @@ export async function POST(request: NextRequest) {
          console.error(`[Callback] Failed to create upload history for ${data.jobId}:`, historyError);
        }
- 
+
 +      // HRM patch 0049: App updates, Home and the sidebar badge read the detected updates, which the
 +      // update check only rebuilds at 3:30. Correct them now that the new copy is deployed.
 +      if (currentJob.tenant_id) {
@@ -1480,7 +1480,7 @@ index 124c4d9ed..690f8b0ae 100644
 +        console.error('[Callback] Deployment webhook error:', err);
 +      });
      }
- 
+
      // Check if this job belongs to a batch deployment item.
 diff --git a/app/api/package/callback/route.webhooks.test.ts b/app/api/package/callback/route.webhooks.test.ts
 new file mode 100644
@@ -1619,13 +1619,13 @@ index 98f894f82..db75bd2aa 100644
 @@ -3,6 +3,7 @@
   * Cancels pending or in-process packaging jobs
   */
- 
+
 +import { isTerminalDeployment } from '@/lib/hrm/deployment-status';
  import { NextRequest, NextResponse } from 'next/server';
  import { createServerClient } from '@/lib/supabase';
  import { getDatabase, isSqliteMode } from '@/lib/db';
 @@ -81,8 +82,7 @@ export async function POST(request: NextRequest) {
- 
+
      // If dismiss is set for a terminal job, soft-archive it. The row remains
      // available to upload history and update-policy audit references.
 -    const terminalStatuses = ['completed', 'failed', 'qa_failed', 'cancelled', 'duplicate_skipped', 'deployed'];
@@ -1677,15 +1677,15 @@ index d29f428c0..dac880c43 100644
 @@ -3,11 +3,12 @@
   * Soft-archives terminal packaging jobs for the authenticated user
   */
- 
+
 +import { TERMINAL_DEPLOYMENT_STATUSES } from '@/lib/hrm/deployment-status';
  import { NextRequest, NextResponse } from 'next/server';
  import { getDatabase } from '@/lib/db';
  import { parseAccessToken } from '@/lib/auth-utils';
- 
+
 -const DEFAULT_TERMINAL_STATUSES = ['completed', 'deployed', 'failed', 'cancelled', 'duplicate_skipped'];
 +const DEFAULT_TERMINAL_STATUSES = [...TERMINAL_DEPLOYMENT_STATUSES];
- 
+
  export async function POST(request: NextRequest) {
    try {
 diff --git a/app/api/package/route.test.ts b/app/api/package/route.test.ts
@@ -1704,7 +1704,7 @@ index b68952f05..de8bd280e 100644
 @@ -218,6 +218,54 @@ describe('GET /api/package (userId listing)', () => {
      expect(enrichQaMock).toHaveBeenNthCalledWith(2, [own]);
    });
- 
+
 +  it.each(['owner-role', 'authorized-colleague-role'])('%s sees own jobs by default and both owners in tenant view', async role => {
 +    isSupabaseServerConfiguredMock.mockReturnValue(false);
 +    const staff = role === 'owner-role' ? 'fixture-owner' : 'fixture-colleague';
@@ -1768,7 +1768,7 @@ index b68952f05..de8bd280e 100644
 @@ -606,6 +654,47 @@ describe('POST /api/package (workflow dispatch)', () => {
      expect(job.package_config.psadtConfig).toMatchObject({customDetection:true,detectionRules:rules});
    });
- 
+
 +  // HRM patch 0040: removal of an app found on devices.
 +  const removalPost = (overrides: Record<string, unknown>) => POST(new NextRequest('http://localhost:3000/api/package', {
 +    method: 'POST', headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
@@ -1816,7 +1816,7 @@ index b68952f05..de8bd280e 100644
 @@ -829,6 +918,101 @@ describe('POST /api/package (workflow dispatch)', () => {
      expect(triggerPackagingWorkflowMock.mock.calls[0][0].relationships).toBeUndefined();
    });
- 
+
 +  // HRM: Update only on a Store app would install everywhere, so the server refuses it.
 +  it.each([
 +    [[{ type: 'group', groupId: 'fake-group', groupName: 'Pilot computers', intent: 'updateOnly' }]],
@@ -2044,10 +2044,10 @@ index 6137d71cc..6bf01aedd 100644
 +        });
 +      }
      }
- 
+
      // Get database adapter (SQLite or Supabase)
      const db = getDatabase();
- 
+
 +    for (const item of items) {
 +      const held = await pilotHold(tenantId,item.wingetId);
 +      if (held) return NextResponse.json({ error: held },{ status: 409 });
@@ -2082,7 +2082,7 @@ index 6137d71cc..6bf01aedd 100644
 +        item.psadtConfig = { ...(item.psadtConfig ?? DEFAULT_PSADT_CONFIG), detectionRules, customDetection: false, uninstallCommand: undefined };
 +      }
      }
- 
+
      // Enforce installer health before creating job rows. Work in pairs to
 @@ -861,7 +946,12 @@ export async function POST(request: NextRequest) {
                  ? JSON.stringify(item.relationships)
@@ -2125,13 +2125,13 @@ index 6137d71cc..6bf01aedd 100644
                  completed_at: reputationHold ? null : new Date().toISOString(),
                };
 @@ -1022,6 +1112,9 @@ export async function POST(request: NextRequest) {
- 
+
  // Cap read-side healing per request to keep the GET fast
  const STALE_HEAL_BATCH_SIZE = 25;
 +// HRM item 105: Deployments loads 50 at a time, up to this many in one list.
 +const JOB_LIST_PAGE_SIZE = 50;
 +const MAX_JOB_LIST_LIMIT = 2000;
- 
+
  /**
   * Mark jobs stuck in intermediate states beyond the stale timeout as failed.
 @@ -1135,29 +1228,41 @@ export async function GET(request: NextRequest) {
@@ -2165,22 +2165,22 @@ index 6137d71cc..6bf01aedd 100644
        if (errorResponse) {
          return errorResponse;
        }
- 
+
 -      const tenantJobs = await db.jobs.getByTenantId(tenantId, 50);
 -      return NextResponse.json({ jobs: await enrichCustomerQaStatus(tenantJobs), scope: 'tenant' });
 +      // One extra row tells the page whether older deployments remain.
 +      const tenantRows = await db.jobs.getByTenantId(tenantId, limit + 1);
 +      return NextResponse.json({ jobs: await enrichCustomerQaStatus(tenantRows.slice(0, limit)), scope: 'tenant', hasMore: tenantRows.length > limit });
      }
- 
+
 -    const jobs = await db.jobs.getByUserId(user.userId, 50);
 +    const rows = await db.jobs.getByUserId(user.userId, limit + 1);
 +    const jobs = rows.slice(0, limit);
- 
+
      // Self-heal jobs stuck in intermediate states (safety net for
      // deployments where the cleanup cron is not running)
      const healedJobs = await healStaleJobs(db, jobs);
- 
+
 -    return NextResponse.json({ jobs: await enrichCustomerQaStatus(healedJobs) });
 +    return NextResponse.json({ jobs: await enrichCustomerQaStatus(healedJobs), hasMore: rows.length > limit });
    } catch (err) {
@@ -2211,7 +2211,7 @@ index b2e79aca9..c21043bf1 100644
 --- a/app/api/packager/jobs/logging.test.ts
 +++ b/app/api/packager/jobs/logging.test.ts
 @@ -32,6 +32,7 @@ import { PATCH, POST } from './route';
- 
+
  const job = {
    id: 'job-1',
 +  packager_id: 'packager-1',
@@ -2236,11 +2236,11 @@ index 9452411cf..7ef9205ae 100644
 +    if ((incoming && !incoming.success) || (status === 'deployed' && (typeof intuneAppId !== 'string' || !intuneAppId.trim()))) {
 +      return NextResponse.json({ error: 'Invalid deployment status or missing Intune app ID' }, { status: 400 });
 +    }
- 
+
      if (!jobId || !packagerId) {
        return NextResponse.json(
 @@ -203,6 +209,16 @@ export async function PATCH(request: NextRequest) {
- 
+
      const db = getDatabase();
      const existingJob = await db.jobs.getById(jobId);
 +    if (!existingJob || existingJob.packager_id !== packagerId) return NextResponse.json({ error: 'Job not owned by this packager' }, { status: 400 });
@@ -2254,7 +2254,7 @@ index 9452411cf..7ef9205ae 100644
 +      return NextResponse.json({ success: true, ignored: true, job: existingJob });
 +    }
      const now = new Date().toISOString();
- 
+
      // Build update object
 @@ -233,6 +249,11 @@ export async function PATCH(request: NextRequest) {
      } else if (status === 'failed') {
@@ -2270,17 +2270,17 @@ index 9452411cf..7ef9205ae 100644
        // keep duplicateInfo in error_details for the uploads UI; no
 @@ -244,7 +265,7 @@ export async function PATCH(request: NextRequest) {
      }
- 
+
      // Update the job (only if owned by this packager)
 -    const job = await db.jobs.update(jobId, updateData, { packager_id: packagerId });
 +    const job = await db.jobs.update(jobId, updateData, { packager_id: packagerId, status: existingJob.status });
- 
+
      if (!job) {
        return NextResponse.json(
 @@ -253,6 +274,10 @@ export async function PATCH(request: NextRequest) {
        );
      }
- 
+
 +    if (job.status === 'deployed') {
 +      try { await reconcileDiscoveryClaim(job, db); } catch { console.warn('Discovery link reconciliation deferred'); }
 +    }
@@ -2303,7 +2303,7 @@ index f1120662d..3f101b663 100644
 +import { TimingFields } from '@/components/hrm/TimingFields';
 +import { canHaveDeployDates, deployFormProblem, describeDeployDates, fitDeployDates, hasDeployDates, stripDeployDates, type DeployDatesForm } from '@/lib/hrm/deploy-dates';
  import type { EntraIDGroup, IntuneAssignmentFilter } from '@/types/intune';
- 
+
  interface AssignmentConfigProps {
    assignments: PackageAssignment[];
    onChange: (assignments: PackageAssignment[]) => void;
@@ -2318,7 +2318,7 @@ index f1120662d..3f101b663 100644
 +  /** HRM: a Microsoft Store app. Update only is not offered, because Intune cannot limit a Store app to computers that already have it. */
 +  storeApp?: boolean;
  }
- 
+
 -export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSuperseded = false }: AssignmentConfigProps) {
 -  const [enabled, setEnabled] = useState(() => assignments.length > 0);
 +export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSuperseded = false, removalOnly = false, installDates, storeApp = false }: AssignmentConfigProps) {
@@ -2332,7 +2332,7 @@ index f1120662d..3f101b663 100644
    const [assignmentMode, setAssignmentMode] = useState<'include' | 'exclude'>('include');
 -  const [newGroupIntent, setNewGroupIntent] = useState<AssignmentIntent>('required');
 +  const [newGroupIntent, setNewGroupIntent] = useState<AssignmentIntent>(removalOnly ? 'uninstall' : 'required');
- 
+
    // Filter state
    const [availableFilters, setAvailableFilters] = useState<IntuneAssignmentFilter[]>([]);
 @@ -47,6 +60,8 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
@@ -2341,7 +2341,7 @@ index f1120662d..3f101b663 100644
    const [expandedFilterRow, setExpandedFilterRow] = useState<number | null>(null);
 +  // HRM: the row whose install dates are open. Rows that already have dates stay readable when closed.
 +  const [expandedDatesRow, setExpandedDatesRow] = useState<number | null>(null);
- 
+
    const { getAccessToken } = useMicrosoftAuth();
    const { isMspUser, selectedTenantId } = useMspOptional();
 @@ -63,6 +78,14 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
@@ -2356,7 +2356,7 @@ index f1120662d..3f101b663 100644
 +    const label = row.intent === 'available' ? 'Available in Company Portal' : ASSIGNMENT_INTENT_OPTIONS.find((o) => o.value === row.intent)?.label ?? row.intent;
 +    return [`${label} for all ${type === 'allDevices' ? 'devices' : 'users'}`];
 +  }).map((part, index) => (index === 0 ? part : part.charAt(0).toLowerCase() + part.slice(1))).join(', ');
- 
+
    // Fetch assignment filters on first interaction
    const loadFilters = useCallback(async () => {
 @@ -92,12 +115,12 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
@@ -2382,15 +2382,15 @@ index f1120662d..3f101b663 100644
 +          setSearchError('Sign in again, then search for the group.');
            return;
          }
- 
+
 @@ -133,14 +156,14 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
- 
+
          if (!response.ok) {
            const data = await response.json();
 -          throw new Error(data.error || 'Failed to search groups');
 +          throw new Error(data.error || 'Groups could not be searched. Try again.');
          }
- 
+
          const data = await response.json();
          setSearchResults(data.groups || []);
        } catch (err) {
@@ -2408,7 +2408,7 @@ index f1120662d..3f101b663 100644
 +      onChange([...assignments, { type: 'allDevices', intent: removalOnly ? 'uninstall' : 'required' }]);
      }
    };
- 
+
 @@ -174,7 +197,7 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
      if (hasAllUsers) {
        onChange(assignments.filter((a) => a.type !== 'allUsers'));
@@ -2417,7 +2417,7 @@ index f1120662d..3f101b663 100644
 +      onChange([...assignments, { type: 'allUsers', intent: removalOnly ? 'uninstall' : 'available' }]);
      }
    };
- 
+
 @@ -214,8 +237,10 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
    // Update assignment intent
    const updateIntent = (index: number, intent: AssignmentIntent) => {
@@ -2428,7 +2428,7 @@ index f1120662d..3f101b663 100644
      onChange(updated);
 +    if (expandedDatesRow === index && !canHaveDeployDates(updated[index])) setExpandedDatesRow(null);
    };
- 
+
    // Update assignment filter
 @@ -266,6 +291,7 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
    // Remove an assignment
@@ -2457,7 +2457,7 @@ index f1120662d..3f101b663 100644
          return 'Unknown';
      }
 @@ -309,8 +335,13 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
- 
+
    return (
      <div className="space-y-4">
 +      {removalOnly && (
@@ -2525,14 +2525,14 @@ index f1120662d..3f101b663 100644
 +              </>)}
              </p>
            </div>
- 
+
            {/* Group Search */}
            <div>
              <label className="block text-sm font-medium text-text-secondary mb-2">
 -              Add Group Assignment
 +              Add groups
              </label>
- 
+
              {/* Include/Exclude Mode Toggle */}
 @@ -412,8 +444,8 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
                </button>
@@ -2544,7 +2544,7 @@ index f1120662d..3f101b663 100644
 +                  : (removalOnly ? 'Groups you add have the app removed' : 'Groups you add get the app')}
                </span>
              </div>
- 
+
 @@ -437,7 +469,7 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
                          getIntentColor(newGroupIntent)
                        )}
@@ -2598,7 +2598,7 @@ index f1120662d..3f101b663 100644
 +                            {isExclusion ? (removalOnly ? 'Left out of the removal' : 'Does not get the app') : assignment.type === 'group' ? 'Entra group' : assignment.type === 'allUsers' || assignment.type === 'allDevices' ? 'Quick pick' : assignment.type}
                            </p>
                          </div>
- 
+
 @@ -601,7 +633,8 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
                                  getIntentColor(assignment.intent)
                                )}
@@ -2630,7 +2630,7 @@ index f1120662d..3f101b663 100644
                            <X className="w-4 h-4" />
                          </button>
                        </div>
- 
+
 +                      {/* HRM: install dates for this group. Nothing set means as soon as possible. */}
 +                      {installDates && (canHaveDeployDates(assignment) || hasDeployDates(assignment)) && (() => {
 +                        const summary = describeDeployDates(assignment);
@@ -2715,7 +2715,7 @@ index f1120662d..3f101b663 100644
                                  <select
                                    value={assignment.notifications || 'showAll'}
 @@ -781,7 +857,7 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
- 
+
                                <div className="space-y-1.5">
                                  <label className="block text-xs font-medium text-text-secondary">
 -                                  Delivery optimization priority
@@ -2726,7 +2726,7 @@ index f1120662d..3f101b663 100644
 @@ -808,21 +884,27 @@ export function AssignmentConfig({ assignments, onChange, supportsAutoUpdateSupe
              </div>
            )}
- 
+
 -          {/* Update Only Info Banner */}
 -          {assignments.some((a) => a.intent === 'updateOnly') && (
 +          {/* HRM: where install dates are set when this form does not offer them */}
@@ -2796,7 +2796,7 @@ index 67179d7a2..e8a3db3fa 100644
    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
 @@ -46,6 +47,42 @@ const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(
  const descriptionField = () => document.querySelector<HTMLTextAreaElement>('#cart-description-override')!;
- 
+
  describe('cart item advanced options (#162)', () => {
 +  it('focuses the conflicting deadline explanation and keeps the saved draft unchanged', async () => {
 +    const cart = item();
@@ -2903,12 +2903,12 @@ index cfc35553c..4a0da91f6 100644
    });
  });
 diff --git a/components/CartItemConfig.tsx b/components/CartItemConfig.tsx
-index 68bc640bf..207e55c4c 100644
+index 68bc640bf..32e7de820 100644
 --- a/components/CartItemConfig.tsx
 +++ b/components/CartItemConfig.tsx
 @@ -1,6 +1,15 @@
  'use client';
- 
+
 -import { useEffect, useRef, useState } from 'react';
 +import { StartupInstallChoice } from '@/components/hrm/StartupInstallChoice';
 +import { startupInstallationProblem } from '@/lib/hrm/startup-installation';
@@ -2950,7 +2950,7 @@ index 68bc640bf..207e55c4c 100644
    );
 @@ -135,8 +155,14 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
    );
- 
+
    // UI state
 -  const [expandedSection, setExpandedSection] = useState<ConfigSection | null>(isStore || isCurated ? 'assignment' : 'behavior');
 +  const [expandedSection, setExpandedSection] = useState<ConfigSection | null>(null);
@@ -2962,7 +2962,7 @@ index 68bc640bf..207e55c4c 100644
 +    descriptionOrCommandsChanged: description !== initialDescription || (isWin32 && (installCommand !== item.installCommand || uninstallCommand !== item.uninstallCommand)),
 +  });
    const [processesError, setProcessesError] = useState<string | null>(null);
- 
+
    const modalRef = useFocusTrap<HTMLDivElement>();
 @@ -181,7 +207,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
      setConfig((prev) => ({
@@ -2981,7 +2981,7 @@ index 68bc640bf..207e55c4c 100644
 +      processesToClose: (prev.processesToClose || []).filter((_, i) => i !== index),
      }));
    };
- 
+
 @@ -199,7 +225,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
      setProcessesError(null);
      setConfig((prev) => ({
@@ -2993,7 +2993,7 @@ index 68bc640bf..207e55c4c 100644
      }));
 @@ -236,6 +262,15 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
    };
- 
+
    const handleSave = async () => {
 +    // HRM: dates the server would refuse are fixed here, beside the group they belong to.
 +    if (deployFormProblems(assignments, installDates).length > 0 || (isStore && hasUpdateOnly(assignments))) {
@@ -3009,7 +3009,7 @@ index 68bc640bf..207e55c4c 100644
        // execution configuration in the QA VM before its first deployment.
 @@ -331,9 +366,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
    };
- 
+
    return (
 -    <div className="fixed inset-0 z-[60] overflow-hidden">
 +    <div className="fixed inset-0 z-[60] overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="cart-settings-title">
@@ -3017,7 +3017,7 @@ index 68bc640bf..207e55c4c 100644
 -      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={requestClose} />
 +      {/* HRM: no colour of its own. This panel opens over the Deployment list, which already dims the page. */}
 +      <div className="absolute inset-0" onClick={requestClose} />
- 
+
        {/* Modal */}
        <div ref={modalRef} className="absolute right-0 top-0 bottom-0 w-full max-w-xl bg-bg-surface border-l border-overlay/10 shadow-2xl overflow-hidden flex flex-col">
 @@ -345,7 +381,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
@@ -3041,7 +3041,7 @@ index 68bc640bf..207e55c4c 100644
 @@ -397,10 +433,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                </p>
              </div>
- 
+
 -            {/* Store app: Install Experience */}
 +            {/* Store app: installs for (HRM patch 0036: same label as PackageConfig) */}
              {isStore && (
@@ -3095,13 +3095,13 @@ index 68bc640bf..207e55c4c 100644
                          key={scope}
 @@ -460,93 +503,115 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
              )}
- 
+
              <div className="border-t border-overlay/10 pt-6">
 -              {isWin32 && <h3 className="text-lg font-semibold text-text-primary mb-4 flex items-center gap-2">
 -                <Settings className="w-5 h-5 text-blue-400" />
 -                Deployment Configuration
 -              </h3>}
- 
+
 -              {isCurated && !canEditExecution && <ConfigSection
 -                title="Dialog appearance"
 -                icon={<MessageSquare className="w-4 h-4" />}
@@ -3266,7 +3266,7 @@ index 68bc640bf..207e55c4c 100644
                      checked={config.removeExistingInstall || false}
                      onChange={(checked) => updateConfig({ removeExistingInstall: checked })}
                    />
- 
+
                    {/* Verify Install Toggle */}
                    <ToggleOption
 -                    label="Verify installation before marking as installed"
@@ -3329,7 +3329,7 @@ index 68bc640bf..207e55c4c 100644
 @@ -622,58 +690,79 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                      </div>
                    </div>
- 
+
 -                  {/* Show Close Prompt Toggle */}
 -                  <div className="space-y-3">
 +                  {experience.processes > 0 && <div className="space-y-3">
@@ -3353,7 +3353,7 @@ index 68bc640bf..207e55c4c 100644
                        onChange={(checked) => updateConfig({ showClosePrompt: checked })}
 -                    />
 +                    />}
- 
+
                      {/* Countdown Duration - only show when close prompt is enabled */}
 -                    {config.showClosePrompt && (
 +                    {(config.showClosePrompt || config.allowDefer) && config.forceCloseProcessesCountdown === undefined && (
@@ -3381,7 +3381,7 @@ index 68bc640bf..207e55c4c 100644
                          </div>
                        </div>
                      )}
- 
+
 -                    {/* Block Execution Toggle */}
 -                    <ToggleOption
 -                      label="Block execution during install"
@@ -3405,7 +3405,7 @@ index 68bc640bf..207e55c4c 100644
 +                          />
 +                          <span className="text-text-muted text-sm">seconds</span>
 +                        </div></div><p className="text-xs text-text-muted">When set, this countdown takes precedence over the ordinary close-app countdown and can close listed apps even while postponement is offered. Use a positive number for a timed countdown. Zero still passes the force-countdown option; clear the field to omit it.</p></div>}
- 
+
                      {/* Prompt to Save Toggle */}
 -                    <ToggleOption
 +                    {experience.welcome && <ToggleOption
@@ -3418,7 +3418,7 @@ index 68bc640bf..207e55c4c 100644
 +                    />}
 +                  </div>}
 +                  {experience.welcome && <div className="space-y-3">
- 
+
                      {/* Persist Prompt Toggle */}
                      <ToggleOption
 -                      label="Persist prompt until answered"
@@ -3434,7 +3434,7 @@ index 68bc640bf..207e55c4c 100644
                      />
 -                  </div>
 +                  </div>}
- 
+
                    {/* Window Location */}
 -                  <div>
 -                    <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -3447,7 +3447,7 @@ index 68bc640bf..207e55c4c 100644
                        value={config.windowLocation || 'Default'}
                        onChange={(e) => updateConfig({ windowLocation: e.target.value as DialogPosition })}
                        className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-@@ -701,139 +790,351 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -701,139 +790,357 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                        <option value="Center">Center</option>
                        <option value="Top">Top</option>
                        <option value="Bottom">Bottom</option>
@@ -3462,7 +3462,7 @@ index 68bc640bf..207e55c4c 100644
                      </select>
 -                  </div>
 +                  </div>}
- 
+
                    {/* Restart Behavior */}
 -                  <div>
 -                    <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -3514,7 +3514,7 @@ index 68bc640bf..207e55c4c 100644
 +                    checked={config.checkDiskSpace || false}
 +                    onChange={(checked) => updateConfig({ checkDiskSpace: checked })}
                    />
- 
+
 -                  {config.allowDefer && (
 -                    <div className="ml-6 border-l-2 border-overlay/15 pl-4 space-y-4">
 -                      <div>
@@ -3825,6 +3825,12 @@ index 68bc640bf..207e55c4c 100644
 +
 +                  {config.allowDefer && (
 +                    <div className="ml-6 border-l-2 border-overlay/15 pl-4 space-y-4">
++                      {(packagingCapabilities.timedSnooze || config.timedSnooze) && <ToggleOption
++                        label="Offer timed reminders"
++                        description="Staff choose Install now, Remind me in an hour or Tomorrow (9 a.m. on that computer) while the count and time limits allow. Only reminder choices use the count. A day limit and a date can be combined; the earlier one wins. While a reminder is waiting, attempts return Retry and the app is not marked installed. Silent attempts ask nothing. Machine-wide MSI and EXE apps with automatic detection only, not Curated apps or apps with setup profiles."
++                        checked={config.timedSnooze === true}
++                        onChange={checked => updateConfig({ timedSnooze: checked })}
++                      />}
 +                      {!config.deferByDaysOnly && <div>
 +                        <label htmlFor="cart-defer-count" className="block text-sm font-medium text-text-secondary mb-2">
 +                          Maximum postponements
@@ -3904,7 +3910,7 @@ index 68bc640bf..207e55c4c 100644
                          />
                        </div>
                        <div>
-@@ -849,7 +1150,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -849,7 +1156,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                          >
                            <option value="Default">Default</option>
                            <option value="Center">Center</option>
@@ -3913,7 +3919,7 @@ index 68bc640bf..207e55c4c 100644
                          </select>
                        </div>
                      </div>
-@@ -956,10 +1257,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -956,10 +1263,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                    </div>
                  </div>
                </ConfigSection>}
@@ -3927,7 +3933,7 @@ index 68bc640bf..207e55c4c 100644
                  icon={<MessageSquare className="w-4 h-4" />}
                  expanded={expandedSection === 'prompts'}
                  onToggle={() => toggleSection('prompts')}
-@@ -1032,10 +1333,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1032,10 +1339,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                                  }}
                                  className="w-full px-2 py-1.5 bg-bg-elevated border border-overlay/15 rounded text-text-primary text-sm"
                                >
@@ -3942,7 +3948,7 @@ index 68bc640bf..207e55c4c 100644
                                </select>
                              </div>
                              <div>
-@@ -1087,7 +1388,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1087,7 +1394,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                            </div>
                            <div className="grid grid-cols-3 gap-2">
                              <div>
@@ -3951,7 +3957,7 @@ index 68bc640bf..207e55c4c 100644
                                <input
                                  type="text"
                                  value={prompt.buttonLeftText || ''}
-@@ -1101,7 +1402,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1101,7 +1408,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                                />
                              </div>
                              <div>
@@ -3960,7 +3966,7 @@ index 68bc640bf..207e55c4c 100644
                                <input
                                  type="text"
                                  value={prompt.buttonMiddleText || ''}
-@@ -1115,7 +1416,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1115,7 +1422,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                                />
                              </div>
                              <div>
@@ -3969,7 +3975,7 @@ index 68bc640bf..207e55c4c 100644
                                <input
                                  type="text"
                                  value={prompt.buttonRightText || ''}
-@@ -1163,18 +1464,18 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1163,18 +1470,18 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                    )}
                  </div>
                </ConfigSection>}
@@ -3993,7 +3999,7 @@ index 68bc640bf..207e55c4c 100644
                      checked={config.restartPrompt?.enabled || false}
                      onChange={(checked) => updateConfig({
                        restartPrompt: { ...config.restartPrompt, enabled: checked, countdownSeconds: config.restartPrompt?.countdownSeconds || 600, countdownNoHideSeconds: config.restartPrompt?.countdownNoHideSeconds || 60 }
-@@ -1206,7 +1507,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1206,7 +1513,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                        </div>
                        <div>
                          <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -4002,7 +4008,7 @@ index 68bc640bf..207e55c4c 100644
                          </label>
                          <div className="flex items-center gap-3">
                            <input
-@@ -1229,123 +1530,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1229,123 +1536,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                    )}
                  </div>
                </ConfigSection>}
@@ -4129,10 +4135,10 @@ index 68bc640bf..207e55c4c 100644
                  icon={<Palette className="w-4 h-4" />}
                  expanded={expandedSection === 'branding'}
                  onToggle={() => toggleSection('branding')}
-@@ -1364,18 +1552,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1364,18 +1558,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                      />
                    </div>
- 
+
 -                  <div>
 -                    <label className="block text-sm font-medium text-text-secondary mb-2">
 -                      Welcome dialog title (optional)
@@ -4146,11 +4152,11 @@ index 68bc640bf..207e55c4c 100644
 -                    />
 -                  </div>
 +                  {config.brandingWelcomeTitle && <p className="text-xs text-text-muted">A welcome title is stored, but the current generator does not apply it. The saved value is preserved.</p>}
- 
+
                    <div>
                      <label className="block text-sm font-medium text-text-secondary mb-2">
-@@ -1392,7 +1569,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
- 
+@@ -1392,7 +1575,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+
                    <div>
                      <label className="block text-sm font-medium text-text-secondary mb-2">
 -                      Fluent accent color
@@ -4158,7 +4164,7 @@ index 68bc640bf..207e55c4c 100644
                      </label>
                      <input
                        type="text"
-@@ -1446,146 +1623,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1446,146 +1629,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                    </div>
                  </div>
                </ConfigSection>}
@@ -4306,7 +4312,7 @@ index 68bc640bf..207e55c4c 100644
              </div>
            </div>
          </div>
-@@ -1613,7 +1652,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1613,7 +1658,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                ) : (
                  <>
                    <Check className="w-4 h-4 mr-2" />
@@ -4315,7 +4321,7 @@ index 68bc640bf..207e55c4c 100644
                  </>
                )}
              </Button>
-@@ -1631,14 +1670,14 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1631,14 +1676,14 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
              </AlertDialogDescription>
            </AlertDialogHeader>
            <AlertDialogFooter>
@@ -4332,7 +4338,7 @@ index 68bc640bf..207e55c4c 100644
              </AlertDialogAction>
            </AlertDialogFooter>
          </AlertDialogContent>
-@@ -1655,22 +1694,48 @@ interface ConfigSectionProps {
+@@ -1655,22 +1700,48 @@ interface ConfigSectionProps {
    expanded: boolean;
    onToggle: () => void;
    children: React.ReactNode;
@@ -4341,7 +4347,7 @@ index 68bc640bf..207e55c4c 100644
 +  // HRM patch 0022: a main group that is always open, with no row to click
 +  fixed?: boolean;
  }
- 
+
 -function ConfigSection({ title, icon, expanded, onToggle, children }: ConfigSectionProps) {
 +function ConfigSection({ title, icon, expanded, onToggle, children, summary, fixed }: ConfigSectionProps) {
 +  const sectionId = useId();
@@ -4390,9 +4396,9 @@ index 68bc640bf..207e55c4c 100644
      </div>
    );
  }
-@@ -1683,15 +1748,22 @@ interface ToggleOptionProps {
+@@ -1683,15 +1754,22 @@ interface ToggleOptionProps {
  }
- 
+
  function ToggleOption({ label, description, checked, onChange }: ToggleOptionProps) {
 +  const toggleId = useId();
 +
@@ -4418,7 +4424,7 @@ index 68bc640bf..207e55c4c 100644
          >
            <div
              className={cn(
-@@ -1699,12 +1771,12 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
+@@ -1699,12 +1777,12 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
                checked ? 'translate-x-5' : 'translate-x-1'
              )}
            />
@@ -4446,18 +4452,18 @@ index 9957a5ab1..1efce648c 100644
  import { SavedCustomApps } from '@/components/SavedCustomApps';
 +import { newVersionReplacement, type NewVersionPrefill } from '@/lib/hrm/new-version';
  import { customAppVersionInput, parseCustomAppDefinition } from '@/lib/custom-app-definitions';
- 
+
  interface CustomAppModalProps {
    onClose: () => void;
 +  /** HRM patch 0015: start from the previous version of a custom app. */
 +  prefill?: NewVersionPrefill;
  }
- 
+
  const INSTALLER_TYPE_OPTIONS: { value: CustomInstallerType; label: string }[] = [
 @@ -39,22 +42,24 @@ const INSTALLER_TYPE_OPTIONS: { value: CustomInstallerType; label: string }[] =
  const inputClassName =
    'flex h-auto w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm placeholder:text-text-muted shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan';
- 
+
 -export function CustomAppModal({ onClose }: CustomAppModalProps) {
 +export function CustomAppModal({ onClose, prefill }: CustomAppModalProps) {
 +  const start = prefill?.input;
@@ -4479,7 +4485,7 @@ index 9957a5ab1..1efce648c 100644
 +  const [architecture, setArchitecture] = useState<WingetArchitecture>(start?.architecture ?? 'x64');
 +  const [installScope, setInstallScope] = useState<WingetScope>(start?.installScope ?? 'machine');
 +  const [sha256, setSha256] = useState(prefill?.release?.sha256 ?? '');
- 
+
    // Optional fields
 -  const [silentSwitches, setSilentSwitches] = useState(CUSTOM_SILENT_SWITCH_DEFAULTS.exe);
 -  const [uninstallCommand, setUninstallCommand] = useState('');
@@ -4489,13 +4495,13 @@ index 9957a5ab1..1efce648c 100644
 +  const [uninstallCommand, setUninstallCommand] = useState(start?.uninstallCommand ?? '');
 +  const [description, setDescription] = useState(start?.description ?? '');
 +  const [iconUrl, setIconUrl] = useState(start?.iconUrl ?? '');
- 
+
    const [errors, setErrors] = useState<Record<string, string>>({});
    const [isAdding, setIsAdding] = useState(false);
 @@ -153,13 +158,17 @@ export function CustomAppModal({ onClose }: CustomAppModalProps) {
          iconUrl,
        });
- 
+
 +      // HRM patch 0050: a new version replaces the previous copy the way Update and Deploy again do.
 +      const replace = newVersionReplacement(prefill);
 +      const assignments = replace && (replace.replacesIntuneAppId || replace.assignments.length > 0) ? replace.assignments : item.assignments;
@@ -4517,7 +4523,7 @@ index 9957a5ab1..1efce648c 100644
        {/* Backdrop */}
 -      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
 +      <div className="absolute inset-0 bg-black/30" onClick={onClose} aria-hidden="true" />
- 
+
        {/* Modal */}
 -      <div ref={modalRef} className="absolute right-0 top-0 bottom-0 w-full max-w-2xl bg-bg-surface border-l border-overlay/10 shadow-2xl overflow-hidden flex flex-col animate-slide-in-right">
 +      <div ref={modalRef} className="absolute right-0 top-0 bottom-0 w-full max-w-2xl bg-bg-surface border-l border-overlay/10 shadow-2xl overflow-hidden flex flex-col motion-safe:animate-slide-in-right">
@@ -4572,13 +4578,13 @@ index 43ef55e76..0d0bd5fa8 100644
  import { beforeEach, describe, expect, it, vi } from 'vitest';
  import { ErrorDisplay } from './ErrorDisplay';
 +import { HELP_SECTIONS } from '@/lib/hrm/help-content';
- 
+
  const translation = vi.hoisted(() => ({ messages: [] as string[], localized: false }));
  vi.mock('gt-next', () => ({
 @@ -13,6 +14,44 @@ vi.mock('gt-next', () => ({
  }));
  beforeEach(() => { translation.messages = []; translation.localized = false; });
- 
+
 +describe('assignment review guidance', () => {
 +  it('never offers a deadline confirmation as recovery for unsupported settings',()=>{
 +    const html=renderToStaticMarkup(createElement(ErrorDisplay,{errorCode:'ASSIGNMENT_SETTINGS_REVIEW_REQUIRED',errorCategory:'validation',errorMessage:'Unsupported field names (1 total, at most 12 shown): ["futureField"]'}));
@@ -4685,7 +4691,7 @@ index 086e99f85..14a3f1916 100644
 +          <p className="mt-1 text-status-error/80">Details: {displayErrorMessage}</p>
 +        )}
        </div>
- 
+
        {/* Hash mismatch details */}
 diff --git a/components/PackageConfig.custom-detection.test.ts b/components/PackageConfig.custom-detection.test.ts
 index 90076292c..c1472c85b 100644
@@ -4715,17 +4721,17 @@ index 90076292c..c1472c85b 100644
 +  const row = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes("How Intune checks it's installed"));
 +  if (row?.getAttribute('aria-expanded') === 'false') await act(async () => row.click());
  }
- 
+
  function buttonWithText(text: string) {
 @@ -99,7 +106,7 @@ async function selectVersion(version: string) {
  }
- 
+
  async function save() {
 -  await click(buttonWithText('Add to Selection'));
 +  await click(buttonWithText('Add to Deployment list'));
    return useCartStore.getState().items[0] as Win32CartItem | undefined;
  }
- 
+
 @@ -306,7 +313,7 @@ describe('custom detection rules', () => {
        ...props,
        deployedConfig: { ...base, psadtConfig: { ...base.psadtConfig, customDetection: true, detectionRules: forged } },
@@ -4736,7 +4742,7 @@ index 90076292c..c1472c85b 100644
      expect(document.body.textContent).not.toContain('Rule 1 type');
      const item = await save();
 @@ -316,7 +323,7 @@ describe('custom detection rules', () => {
- 
+
    it('does not show detection rules for Microsoft Store apps', async () => {
      await render({ package: { ...pkg, appSource: 'store', packageIdentifier: '9NBLGGH4NNS1' }, installers: [] });
 -    expect(document.body.textContent).not.toContain('Detection Rules');
@@ -4891,7 +4897,7 @@ index f08f394ac..2336759bb 100644
 +++ b/components/PackageConfig.recovery.test.ts
 @@ -15,11 +15,15 @@ vi.hoisted(() => {
  });
- 
+
  const manifestState = vi.hoisted(() => ({ data: undefined, isFetching: false, error: null as Error | null }));
 +vi.mock('@/hooks/usePackagingCapabilities', () => ({ usePackagingCapabilities: () => ({ path: 'github', startupBeta: false }) }));
  vi.mock('@/hooks/use-packages', () => ({
@@ -4933,12 +4939,12 @@ index f08f394ac..2336759bb 100644
      await act(async () => add.click());
      expect(useCartStore.getState().items).toEqual([]);
 diff --git a/components/PackageConfig.tsx b/components/PackageConfig.tsx
-index eea1131fe..ddee1a32f 100644
+index eea1131fe..eceb31726 100644
 --- a/components/PackageConfig.tsx
 +++ b/components/PackageConfig.tsx
 @@ -1,5 +1,14 @@
  'use client';
- 
+
 +import { StartupInstallChoice } from '@/components/hrm/StartupInstallChoice';
 +import { startupInstallationProblem } from '@/lib/hrm/startup-installation';
 +import { settingsSummaries } from '@/lib/hrm/settings-summary';
@@ -4972,7 +4978,7 @@ index eea1131fe..ddee1a32f 100644
 @@ -205,10 +214,21 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
      () => stripSourceMarker(deployedConfig?.description ?? pkg.description ?? '')
    );
- 
+
 +  const packagingCapabilities = usePackagingCapabilities();
 +  const packagingPath = packagingCapabilities.path;
 +  const experience = installExperience(config, packagingPath);
@@ -5007,7 +5013,7 @@ index eea1131fe..ddee1a32f 100644
      deployedConfig?.assignmentMigration?.carryOverAssignments ??
 @@ -228,16 +252,14 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
    );
- 
+
    // UI state
 -  const [expandedSection, setExpandedSection] = useState<ConfigSection | null>(isStoreApp ? 'assignment' : 'detection');
 +  const [expandedSection, setExpandedSection] = useState<ConfigSection | null>(null);
@@ -5023,7 +5029,7 @@ index eea1131fe..ddee1a32f 100644
 +  // HRM patch 0022: no Quick/Advanced switch. The main choices are always shown and every
 +  // other setting is a row under App setup and checks or Toolkit messages and appearance.
 +  const visibleSections = null as ConfigSection[] | null;
- 
+
    // Cart store
    const addItemToStore = useCartStore((state) => state.addItem);
 @@ -257,17 +279,23 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
@@ -5033,7 +5039,7 @@ index eea1131fe..ddee1a32f 100644
 -      return { hasGraphChanges: false, hasRedeployChanges: false };
 +      return { hasGraphChanges: false, hasRedeployChanges: false, hasPolicyChange: false, hasIntuneChanges: false };
      }
- 
+
      // Graph-patchable: assignments + categories
      const hasAssignmentChanges =
 -      JSON.stringify(assignments) !== JSON.stringify(deployedConfig.assignments || []);
@@ -5050,7 +5056,7 @@ index eea1131fe..ddee1a32f 100644
 +    // HRM patch 0024: dependencies are set when the app is created, so they need Deploy again
 +    const hasDependencyChanges =
 +      JSON.stringify(relationships) !== JSON.stringify(deployedConfig.relationships || []);
- 
+
      // Redeploy-required: version, architecture, scope, locale, PSADT config
      const hasVersionChange = selectedVersion !== deployedConfig.version;
 @@ -283,12 +311,14 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
@@ -5060,13 +5066,13 @@ index eea1131fe..ddee1a32f 100644
 -      hasVersionChange || hasArchChange || hasScopeChange || hasLocaleChange || hasPsadtChange || hasDescriptionChange;
 +      hasVersionChange || hasArchChange || hasScopeChange || hasLocaleChange || hasPsadtChange || hasDescriptionChange || hasEspChanges ||
 +      hasDependencyChanges;
- 
+
 -    return { hasGraphChanges, hasRedeployChanges };
 -  }, [isDeployed, deployedConfig, assignments, categories, espProfiles,
 +    return { hasGraphChanges, hasRedeployChanges, hasPolicyChange, hasIntuneChanges: hasAssignmentChanges || hasCategoryChanges };
 +  }, [isDeployed, deployedConfig, deployedAssignments, assignments, categories, espProfiles, relationships, updatePolicy, initialUpdatePolicy,
        selectedVersion, selectedArch, selectedScope, selectedLocale, config, description, pkg.description]);
- 
+
 +
    // Installers always arrive for the package's default (latest) version. When the
    // user selects a different version we must re-fetch so the installer URL/SHA
@@ -5098,7 +5104,7 @@ index eea1131fe..ddee1a32f 100644
          const { customDetection: _customDetection, ...rest } = prev;
          return rest;
 @@ -453,6 +489,16 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
- 
+
    const handleAddToCart = async () => {
      if (addedToCartSuccess) return;
 +    if (!isStoreApp && installSettingsProblem(config, packagingPath)) {
@@ -5111,7 +5117,7 @@ index eea1131fe..ddee1a32f 100644
 +      setExpandedSection('assignment');
 +      return;
 +    }
- 
+
      // Store apps don't need an installer
      if (!isStoreApp && !selectedInstaller) return;
 @@ -562,6 +608,8 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
@@ -5164,7 +5170,7 @@ index eea1131fe..ddee1a32f 100644
 +      processesToClose: (prev.processesToClose || []).filter((_, i) => i !== index),
      }));
    };
- 
+
 @@ -616,7 +669,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
      setProcessesError(null);
      setConfig((prev) => ({
@@ -5180,7 +5186,7 @@ index eea1131fe..ddee1a32f 100644
        {/* Backdrop */}
 -      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={requestClose} aria-hidden="true" />
 +      <div className="absolute inset-0 bg-black/30" onClick={requestClose} aria-hidden="true" />
- 
+
        {/* Modal */}
        <div
 @@ -695,18 +748,18 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
@@ -5255,7 +5261,7 @@ index eea1131fe..ddee1a32f 100644
                        {storeManifest.architectures.map((arch) => (
                          <span
 @@ -970,13 +1023,13 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
- 
+
              {/* Install Scope */}
              <div>
 -              <label className="block text-sm font-medium text-text-muted mb-2">Install Scope</label>
@@ -5268,7 +5274,7 @@ index eea1131fe..ddee1a32f 100644
 -                  const label = scope === 'machine' ? 'Per-Machine' : 'Per-User';
 +                  const label = scope === 'machine' ? 'Everyone on the computer' : 'Signed-in user only';
                    const isAvailable = scopeIsAvailable(scope);
- 
+
                    return (
 @@ -992,7 +1045,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                            : 'bg-bg-elevated border-overlay/15 text-text-primary hover:border-overlay/20'
@@ -5281,7 +5287,7 @@ index eea1131fe..ddee1a32f 100644
                  })}
 @@ -1001,78 +1054,179 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
              </>)}
- 
+
              <div className="border-t border-overlay/10 pt-6">
 -              {!isStoreApp && <div className="flex items-center justify-between mb-4">
 -                <h3 className="text-lg font-semibold text-text-primary flex items-center gap-2">
@@ -5348,7 +5354,7 @@ index eea1131fe..ddee1a32f 100644
                  </div>
 -              </div>}
 +              </ConfigSection>}
- 
+
 +              {!isStoreApp && <section aria-label="Installation and staff experience" className="mb-6 space-y-4">
 +                <h3 className="text-sm font-semibold text-text-primary">Installation and staff experience</h3>
 +                  <p className="text-xs text-text-muted">These settings are packaged with this version. Future automatic updates use Change how it installs in the app workspace.</p>
@@ -5503,7 +5509,7 @@ index eea1131fe..ddee1a32f 100644
                      checked={config.removeExistingInstall || false}
                      onChange={(checked) => updateConfig({ removeExistingInstall: checked })}
                    />
- 
+
                    {/* Verify Install Toggle */}
                    <ToggleOption
 -                    label="Verify installation before marking as installed"
@@ -5557,7 +5563,7 @@ index eea1131fe..ddee1a32f 100644
 @@ -1131,58 +1288,79 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                      </div>
                    </div>
- 
+
 -                  {/* Show Close Prompt Toggle */}
 -                  <div className="space-y-3">
 +                  {experience.processes > 0 && <div className="space-y-3">
@@ -5581,7 +5587,7 @@ index eea1131fe..ddee1a32f 100644
                        onChange={(checked) => updateConfig({ showClosePrompt: checked })}
 -                    />
 +                    />}
- 
+
                      {/* Countdown Duration - only show when close prompt is enabled */}
 -                    {config.showClosePrompt && (
 +                    {(config.showClosePrompt || config.allowDefer) && config.forceCloseProcessesCountdown === undefined && (
@@ -5609,7 +5615,7 @@ index eea1131fe..ddee1a32f 100644
                          </div>
                        </div>
                      )}
- 
+
 -                    {/* Block Execution Toggle */}
 -                    <ToggleOption
 -                      label="Block execution during install"
@@ -5633,7 +5639,7 @@ index eea1131fe..ddee1a32f 100644
 +                          />
 +                          <span className="text-text-muted text-sm">seconds</span>
 +                        </div></div><p className="text-xs text-text-muted">When set, this countdown takes precedence over the ordinary close-app countdown and can close listed apps even while postponement is offered. Use a positive number for a timed countdown. Zero still passes the force-countdown option; clear the field to omit it.</p></div>}
- 
+
                      {/* Prompt to Save Toggle */}
 -                    <ToggleOption
 +                    {experience.welcome && <ToggleOption
@@ -5646,7 +5652,7 @@ index eea1131fe..ddee1a32f 100644
 +                    />}
 +                  </div>}
 +                  {experience.welcome && <div className="space-y-3">
- 
+
                      {/* Persist Prompt Toggle */}
                      <ToggleOption
 -                      label="Persist prompt until answered"
@@ -5662,7 +5668,7 @@ index eea1131fe..ddee1a32f 100644
                      />
 -                  </div>
 +                  </div>}
- 
+
                    {/* Window Location */}
 -                  <div>
 -                    <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -5675,7 +5681,7 @@ index eea1131fe..ddee1a32f 100644
                        value={config.windowLocation || 'Default'}
                        onChange={(e) => updateConfig({ windowLocation: e.target.value as DialogPosition })}
                        className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-@@ -1210,70 +1388,249 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1210,70 +1388,255 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                        <option value="Center">Center</option>
                        <option value="Top">Top</option>
                        <option value="Bottom">Bottom</option>
@@ -5690,7 +5696,7 @@ index eea1131fe..ddee1a32f 100644
                      </select>
 -                  </div>
 +                  </div>}
- 
+
                    {/* Restart Behavior */}
 -                  <div>
 -                    <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -5744,7 +5750,7 @@ index eea1131fe..ddee1a32f 100644
 +                    checked={config.checkDiskSpace || false}
 +                    onChange={(checked) => updateConfig({ checkDiskSpace: checked })}
                    />
- 
+
 -                  {config.allowDefer && (
 -                    <div className="ml-6 border-l-2 border-overlay/15 pl-4 space-y-4">
 -                      {/* Maximum Deferrals */}
@@ -5803,7 +5809,7 @@ index eea1131fe..ddee1a32f 100644
 +                      Shown in Intune and the Company Portal. Leave empty to use the default description.
 +                    </p>
 +                  </div>
- 
+
 -                      {/* Deferral Days */}
 -                      <div>
 -                        <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -5940,6 +5946,12 @@ index eea1131fe..ddee1a32f 100644
 +
 +                  {config.allowDefer && (
 +                    <div className="ml-6 border-l-2 border-overlay/15 pl-4 space-y-4">
++                      {(packagingCapabilities.timedSnooze || config.timedSnooze) && <ToggleOption
++                        label="Offer timed reminders"
++                        description="Staff choose Install now, Remind me in an hour or Tomorrow (9 a.m. on that computer) while the count and time limits allow. Only reminder choices use the count. A day limit and a date can be combined; the earlier one wins. While a reminder is waiting, attempts return Retry and the app is not marked installed. Silent attempts ask nothing. Machine-wide MSI and EXE apps with automatic detection only, not Curated apps or apps with setup profiles."
++                        checked={config.timedSnooze === true}
++                        onChange={checked => updateConfig({ timedSnooze: checked })}
++                      />}
 +                      {/* Maximum Deferrals */}
 +                      {!config.deferByDaysOnly && <div>
 +                        <label htmlFor="package-defer-count" className="block text-sm font-medium text-text-secondary mb-2">
@@ -5965,14 +5977,14 @@ index eea1131fe..ddee1a32f 100644
                            type="number"
                            min="1"
                            max="365"
-@@ -1282,50 +1639,35 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1282,50 +1645,35 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                            placeholder="No limit"
                            className="w-24 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
                          />
 -                        <p className="text-text-muted text-xs mt-1">Number of days user can defer from first prompt</p>
 +                        <p className="text-text-muted text-xs mt-1">Days staff can keep postponing after the first prompt</p>
                        </div>
- 
+
                        {/* Deferral Deadline */}
                        <div>
 -                        <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -5990,7 +6002,7 @@ index eea1131fe..ddee1a32f 100644
 +                        <p className="mt-1 text-xs text-text-muted">A date-only deadline expires at the start of that date on each computer.</p>
 +                        <p className="text-text-muted text-xs mt-1">After this date, staff can't postpone</p>
                        </div>
- 
+
                        {/* Force Close Countdown */}
 -                      <div>
 -                        <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -6025,7 +6037,7 @@ index eea1131fe..ddee1a32f 100644
                  icon={<Bell className="w-4 h-4" />}
                  expanded={expandedSection === 'progress'}
                  onToggle={() => toggleSection('progress')}
-@@ -1370,7 +1712,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1370,7 +1718,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                          >
                            <option value="Default">Default</option>
                            <option value="Center">Center</option>
@@ -6034,7 +6046,7 @@ index eea1131fe..ddee1a32f 100644
                          </select>
                        </div>
                      </div>
-@@ -1477,10 +1819,10 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1477,10 +1825,10 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    </div>
                  </div>
                </ConfigSection>}
@@ -6048,7 +6060,7 @@ index eea1131fe..ddee1a32f 100644
                  icon={<MessageSquare className="w-4 h-4" />}
                  expanded={expandedSection === 'prompts'}
                  onToggle={() => toggleSection('prompts')}
-@@ -1507,7 +1849,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1507,7 +1855,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                        className="text-accent-cyan hover:text-accent-cyan-dim text-sm flex items-center gap-1"
                      >
                        <Plus className="w-4 h-4" />
@@ -6056,8 +6068,8 @@ index eea1131fe..ddee1a32f 100644
 +                      Add prompt
                      </button>
                    </div>
- 
-@@ -1553,10 +1895,10 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+
+@@ -1553,10 +1901,10 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                                  }}
                                  className="w-full px-2 py-1.5 bg-bg-elevated border border-overlay/15 rounded text-text-primary text-sm"
                                >
@@ -6072,7 +6084,7 @@ index eea1131fe..ddee1a32f 100644
                                </select>
                              </div>
                              <div>
-@@ -1608,7 +1950,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1608,7 +1956,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                            </div>
                            <div className="grid grid-cols-3 gap-2">
                              <div>
@@ -6081,7 +6093,7 @@ index eea1131fe..ddee1a32f 100644
                                <input
                                  type="text"
                                  value={prompt.buttonLeftText || ''}
-@@ -1622,7 +1964,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1622,7 +1970,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                                />
                              </div>
                              <div>
@@ -6090,7 +6102,7 @@ index eea1131fe..ddee1a32f 100644
                                <input
                                  type="text"
                                  value={prompt.buttonMiddleText || ''}
-@@ -1636,7 +1978,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1636,7 +1984,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                                />
                              </div>
                              <div>
@@ -6099,7 +6111,7 @@ index eea1131fe..ddee1a32f 100644
                                <input
                                  type="text"
                                  value={prompt.buttonRightText || ''}
-@@ -1684,18 +2026,18 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1684,18 +2032,18 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    )}
                  </div>
                </ConfigSection>}
@@ -6123,7 +6135,7 @@ index eea1131fe..ddee1a32f 100644
                      checked={config.restartPrompt?.enabled || false}
                      onChange={(checked) => updateConfig({
                        restartPrompt: { ...config.restartPrompt, enabled: checked, countdownSeconds: config.restartPrompt?.countdownSeconds || 600, countdownNoHideSeconds: config.restartPrompt?.countdownNoHideSeconds || 60 }
-@@ -1728,7 +2070,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1728,7 +2076,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                        </div>
                        <div>
                          <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -6132,7 +6144,7 @@ index eea1131fe..ddee1a32f 100644
                          </label>
                          <div className="flex items-center gap-3">
                            <input
-@@ -1746,204 +2088,16 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1746,204 +2094,16 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                              {config.restartPrompt?.countdownNoHideSeconds || 60}s
                            </span>
                          </div>
@@ -6341,10 +6353,10 @@ index eea1131fe..ddee1a32f 100644
                  icon={<Palette className="w-4 h-4" />}
                  expanded={expandedSection === 'branding'}
                  onToggle={() => toggleSection('branding')}
-@@ -1962,18 +2116,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1962,18 +2122,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                      />
                    </div>
- 
+
 -                  <div>
 -                    <label className="block text-sm font-medium text-text-secondary mb-2">
 -                      Welcome dialog title (optional)
@@ -6358,11 +6370,11 @@ index eea1131fe..ddee1a32f 100644
 -                    />
 -                  </div>
 +                  {config.brandingWelcomeTitle && <p className="text-xs text-text-muted">A welcome title is stored, but the current generator does not apply it. The saved value is preserved.</p>}
- 
+
                    <div>
                      <label className="block text-sm font-medium text-text-secondary mb-2">
-@@ -1990,7 +2133,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
- 
+@@ -1990,7 +2139,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+
                    <div>
                      <label className="block text-sm font-medium text-text-secondary mb-2">
 -                      Fluent accent color
@@ -6370,7 +6382,7 @@ index eea1131fe..ddee1a32f 100644
                      </label>
                      <input
                        type="text"
-@@ -2044,140 +2187,8 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2044,140 +2193,8 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    </div>
                  </div>
                </ConfigSection>}
@@ -6509,10 +6521,10 @@ index eea1131fe..ddee1a32f 100644
                  </div>
 -              </ConfigSection>}
 +              </div>)}
- 
+
              </div>
            </div>
-@@ -2193,7 +2204,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2193,7 +2210,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
            {settingsSuccess && (
              <div className="flex items-center gap-2 p-2 bg-green-500/10 border border-green-500/20 rounded-lg text-sm text-green-400">
                <Check className="w-4 h-4" />
@@ -6521,7 +6533,7 @@ index eea1131fe..ddee1a32f 100644
              </div>
            )}
            {settingsError && (
-@@ -2204,11 +2215,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2204,11 +2221,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
            )}
            {canUpdateSettings ? (
              <div className="space-y-2">
@@ -6534,7 +6546,7 @@ index eea1131fe..ddee1a32f 100644
                <div className="flex gap-3">
                  <Button
                    onClick={handleUpdateSettings}
-@@ -2223,17 +2230,17 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2223,17 +2236,17 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    {isUpdating ? (
                      <>
                        <Loader2 className="w-5 h-5 mr-2 animate-spin" />
@@ -6555,7 +6567,7 @@ index eea1131fe..ddee1a32f 100644
                      </>
                    )}
                  </Button>
-@@ -2255,7 +2262,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2255,7 +2268,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    ) : (
                      <>
                        <RefreshCw className="w-5 h-5 mr-2" />
@@ -6564,7 +6576,7 @@ index eea1131fe..ddee1a32f 100644
                      </>
                    )}
                  </Button>
-@@ -2275,19 +2282,19 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2275,19 +2288,19 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                {isAddingToCart ? (
                  <>
                    <Loader2 className="w-5 h-5 mr-2 animate-spin" />
@@ -6587,7 +6599,7 @@ index eea1131fe..ddee1a32f 100644
                  </>
                )}
              </Button>
-@@ -2305,14 +2312,14 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2305,14 +2318,14 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
              </AlertDialogDescription>
            </AlertDialogHeader>
            <AlertDialogFooter>
@@ -6604,7 +6616,7 @@ index eea1131fe..ddee1a32f 100644
              </AlertDialogAction>
            </AlertDialogFooter>
          </AlertDialogContent>
-@@ -2329,30 +2336,45 @@ interface ConfigSectionProps {
+@@ -2329,30 +2342,45 @@ interface ConfigSectionProps {
    expanded: boolean;
    onToggle: () => void;
    children: React.ReactNode;
@@ -6613,13 +6625,13 @@ index eea1131fe..ddee1a32f 100644
 +  // HRM patch 0022: a main group that is always open, with no row to click
 +  fixed?: boolean;
  }
- 
+
 -function ConfigSection({ title, icon, expanded, onToggle, children }: ConfigSectionProps) {
 +function ConfigSection({ title, icon, expanded, onToggle, children, summary, fixed }: ConfigSectionProps) {
    const sectionId = useId();
    const contentId = `${sectionId}-content`;
    const headerId = `${sectionId}-header`;
- 
+
 +  if (fixed) {
 +    return (
 +      <section aria-labelledby={headerId} className="mb-6">
@@ -6659,7 +6671,7 @@ index eea1131fe..ddee1a32f 100644
            {children}
          </div>
        )}
-@@ -2466,7 +2488,7 @@ function DetectionRuleDisplay({ rule }: { rule: DetectionRule }) {
+@@ -2466,7 +2494,7 @@ function DetectionRuleDisplay({ rule }: { rule: DetectionRule }) {
        <div className="space-y-1 text-xs">
          {m.productCode && (
            <div className="flex gap-2">
@@ -6675,10 +6687,10 @@ index fcbfd693e..5525d3b70 100644
 @@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
  import { describe, expect, it } from 'vitest';
  import { ProgressStepper } from './ProgressStepper';
- 
+
 -const PIPELINE_LABELS = ['Queued', 'Download', 'Package', 'Auth', 'Upload', 'Finalize'];
 +const PIPELINE_LABELS = ['Queued', 'Download', 'Package', 'Auth', 'Send', 'Finalize'];
- 
+
  function labelClasses(html: string): Map<string, string> {
    const labels = new Map<string, string>();
 @@ -44,6 +44,6 @@ describe('ProgressStepper validation failures', () => {
@@ -6705,7 +6717,7 @@ index ddf00bb07..adcac2da5 100644
 @@ -46,14 +46,14 @@ afterEach(async () => {
    vi.clearAllMocks();
  });
- 
+
 -async function deploy(response: Response) {
 +async function deploy(response: Response, cartItem: Win32CartItem = item, confirm = true) {
    vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -6727,7 +6739,7 @@ index ddf00bb07..adcac2da5 100644
 +  if (confirm) await act(async () => reviewConfirm()!.click());
 +  for (let i = 0; i < 4; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
  }
- 
+
 +const reviewConfirm = () => [...document.querySelectorAll('button')].find(value => /^Deploy( \d+ apps)? now$/.test(value.textContent?.trim() ?? ''));
 +
  describe('deployment result presentation', () => {
@@ -6736,7 +6748,7 @@ index ddf00bb07..adcac2da5 100644
 @@ -81,9 +86,9 @@ describe('deployment result presentation', () => {
      expect(document.body.textContent).not.toContain('private-fixture');
    });
- 
+
 -  it('preserves partial success navigation and clears the cart', async () => {
 +  it('preserves partial success navigation and retains failed items for review', async () => {
      await deploy(Response.json({ success: true, jobs: [{ id: 'job-1' }], errors: [{ wingetId: item.wingetId, error: 'Packaging pipeline not configured' }] }));
@@ -6794,7 +6806,7 @@ index 5078f56a0..c0380c3ae 100644
 +import { CuratedBadge } from './CuratedBadge';
 +
 +import { packageKey, reviewAcknowledged, type PackageManagementState } from '@/lib/discovery-state';
- 
+
  import { useState, useEffect } from 'react';
  import { useRouter } from 'next/navigation';
  import {
@@ -6827,7 +6839,7 @@ index 5078f56a0..c0380c3ae 100644
 +  package_config?: { id?: string };
 +  version?: string;
  }
- 
+
  interface PackageApiResponse {
 @@ -106,7 +113,9 @@ export function UploadCart() {
    const updateItem = useCartStore((state) => state.updateItem);
@@ -6846,7 +6858,7 @@ index 5078f56a0..c0380c3ae 100644
    const [tenantDeployedBy, setTenantDeployedBy] = useState<Map<string, string | null>>(new Map());
 +  const [reviewTenantId, setReviewTenantId] = useState<string | null>(null);
 +  const [tenantCopyIds, setTenantCopyIds] = useState<Map<string, Set<string>>>(new Map());
- 
+
    const { isAuthenticated, getAccessToken, signIn, requestAdminConsent } = useMicrosoftAuth();
    const { isMspUser, selectedTenantId } = useMspOptional();
 @@ -137,17 +148,22 @@ export function UploadCart() {
@@ -6855,7 +6867,7 @@ index 5078f56a0..c0380c3ae 100644
    const needsPermissions = isAuthenticated && !canDeploy && permissionStatus !== 'checking';
 +  // HRM patch 0040: a removal can't deploy until every group is Uninstall
 +  const removalBlocked = items.some((item) => item.hrmRemoval && removalGroupProblems(item.assignments).length > 0);
- 
+
    // Load tenant-wide deployments when the cart opens so we can flag apps a
    // teammate already deployed (non-fatal: on any failure we just skip warnings).
    useEffect(() => {
@@ -6902,11 +6914,11 @@ index 5078f56a0..c0380c3ae 100644
      return () => document.removeEventListener('keydown', handleEscape);
 -  }, [isOpen, editingItem, recovery, showLargeDeployConfirm, closeCart]);
 +  }, [isOpen, editingItem, recovery, showReview, closeCart]);
- 
+
    const handleReviewCurrentVersion = async () => {
      if (!blockedItem || !isWin32CartItem(blockedItem) || isRefreshing) return;
 @@ -299,11 +317,17 @@ export function UploadCart() {
- 
+
        const jobCount = data.jobs.length;
        const jobIds = data.jobs.map((job) => job.id).join(',');
 -      clearCart();
@@ -6929,7 +6941,7 @@ index 5078f56a0..c0380c3ae 100644
 @@ -324,15 +348,7 @@ export function UploadCart() {
      clearCart();
    };
- 
+
 -  // Large batches get an explicit review step; small carts stay one-click.
 -  const LARGE_DEPLOY_THRESHOLD = 10;
 -  const handleDeployClick = () => {
@@ -6940,7 +6952,7 @@ index 5078f56a0..c0380c3ae 100644
 -    }
 -  };
 +  const handleDeployClick = () => setShowReview(true);
- 
+
    return (
      <>
 @@ -340,10 +356,10 @@ export function UploadCart() {
@@ -7038,7 +7050,7 @@ index 5078f56a0..c0380c3ae 100644
 +                          </span>
 +                        )}
                        </div>
- 
+
 +                      {/* HRM patch 0040: what a removal will do, and what blocks it */}
 +                      {item.hrmRemoval && (
 +                        <div className="mt-3 rounded-lg border border-status-error/20 bg-status-error/5 p-2.5 text-xs">
@@ -7147,7 +7159,7 @@ index 5078f56a0..c0380c3ae 100644
 @@ -721,30 +759,20 @@ export function UploadCart() {
              />
            )}
- 
+
 -          {/* Large deployment confirmation */}
 -          <AlertDialog open={showLargeDeployConfirm} onOpenChange={setShowLargeDeployConfirm}>
 -            <AlertDialogContent>
@@ -7223,12 +7235,12 @@ index 8a22d86ce..8bf3c125d 100644
 +++ b/components/dashboard/DeploymentStatusIndicator.tsx
 @@ -5,7 +5,7 @@ import { Rocket } from 'lucide-react';
  import { useDashboardStats } from '@/hooks/useAnalytics';
- 
+
  export function DeploymentStatusIndicator() {
 -  const { data: stats } = useDashboardStats();
 +  const { data: stats } = useDashboardStats('tenant');
    const pendingCount = stats?.pending ?? 0;
- 
+
    if (pendingCount === 0) return null;
 @@ -15,7 +15,7 @@ export function DeploymentStatusIndicator() {
        href="/dashboard/uploads?status=pending"
@@ -7265,7 +7277,7 @@ index 7d9eff4f3..fc3b923a2 100644
        {activities.map((activity) => {
          const config = statusConfig[activity.status];
 -        const isCancelled = activity.description.startsWith('Cancelled');
- 
+
          return (
            <motion.div
 @@ -110,13 +110,12 @@ export function RecentActivityList({ activities, loading }: RecentActivityListPr
@@ -7720,7 +7732,7 @@ index ace1720ff..b42a52a8d 100644
  }
 @@ -62,6 +62,7 @@ export interface AnalyticsSummary {
  }
- 
+
  export interface AnalyticsData {
 +  scope?: 'mine' | 'tenant';
    summary: AnalyticsSummary;
@@ -7729,7 +7741,7 @@ index ace1720ff..b42a52a8d 100644
 @@ -115,20 +116,24 @@ export function useDashboardStats(scope: 'mine' | 'tenant' = 'mine') {
    return query;
  }
- 
+
 -export function useAnalytics(days: number = 30) {
 -  const { getAccessToken, isAuthenticated } = useMicrosoftAuth();
 +// HRM item 105: 'tenant' reports on every staff member's deployments in the tenant.
@@ -7737,7 +7749,7 @@ index ace1720ff..b42a52a8d 100644
 +  const { getAccessToken, isAuthenticated, user } = useMicrosoftAuth();
 +  const { isMspUser, selectedTenantId } = useMspOptional();
 +  const tenantKey = scope === 'mine' ? 'personal' : isMspUser ? selectedTenantId || 'primary' : user?.tenantId;
- 
+
    return useQuery<AnalyticsData>({
 -    queryKey: ['analytics', 'full', days],
 +    queryKey: ['analytics', 'full', days, scope, tenantKey, user?.id],
@@ -7746,7 +7758,7 @@ index ace1720ff..b42a52a8d 100644
        if (!token) {
          throw new Error('Not authenticated');
        }
- 
+
 -      const response = await fetch(`/api/analytics?days=${days}`, {
 +      const response = await fetch(`/api/analytics?days=${days}&scope=${scope}`, {
          headers: {
@@ -7754,20 +7766,20 @@ index ace1720ff..b42a52a8d 100644
 +          ...(scope === 'tenant' && isMspUser && selectedTenantId ? { 'X-MSP-Tenant-Id': selectedTenantId } : {}),
          },
        });
- 
+
 @@ -145,16 +150,18 @@ export function useAnalytics(days: number = 30) {
- 
+
  export function useExportAnalytics() {
    const { getAccessToken } = useMicrosoftAuth();
 +  const { isMspUser, selectedTenantId } = useMspOptional();
- 
+
 -  const exportCSV = async (days: number = 30) => {
 +  const exportCSV = async (days: number = 30, scope: 'mine' | 'tenant' = 'mine') => {
      const token = await getAccessToken();
      if (!token) {
        throw new Error('Not authenticated');
      }
- 
+
 -    const response = await fetch(`/api/analytics/export?days=${days}`, {
 +    const response = await fetch(`/api/analytics/export?days=${days}&scope=${scope}`, {
        headers: {
@@ -7775,7 +7787,7 @@ index ace1720ff..b42a52a8d 100644
 +        ...(scope === 'tenant' && isMspUser && selectedTenantId ? { 'X-MSP-Tenant-Id': selectedTenantId } : {}),
        },
      });
- 
+
 diff --git a/hooks/useNewVersionPrefill.ts b/hooks/useNewVersionPrefill.ts
 new file mode 100644
 index 000000000..aa092588b
@@ -8530,7 +8542,7 @@ index a02a73155..b63213afd 100644
 @@ -10,13 +10,20 @@ export interface IntuneDescriptionParams {
    sourceMarker?: string;
  }
- 
+
 +// HRM patch 0015: custom installers aren't from WinGet; say what they are.
 +const WINGET_FALLBACK = /^Deployed via IntuneGet from Winget: (Custom\.\S+)$/;
 +function customAppFallback(fallback: string): string {
@@ -8577,10 +8589,10 @@ index 66c59c9e6..93841fe9e 100644
 +  installTimeSettings?: { useLocalTime: boolean; startDateTime: string | null; deadlineDateTime: string | null } | null;
 +  restartSettings?: { gracePeriodInMinutes: number; countdownDisplayBeforeRestartInMinutes: number; restartNotificationSnoozeDurationInMinutes: number } | null;
  }
- 
+
  export interface IntuneAppCategorySelection {
 @@ -137,6 +141,10 @@ export interface PackageConfiguration {
- 
+
  // Base fields shared by all cart item types
  interface CartItemBase {
 +  /** Explicit source link; validated again for the resolved tenant before queueing. */
@@ -8591,18 +8603,18 @@ index 66c59c9e6..93841fe9e 100644
    wingetId: string;
    // How the item was added to the cart; absent = winget catalog
 @@ -161,6 +169,8 @@ interface CartItemBase {
- 
+
    // Redeploy flag - skip duplicate detection during deployment
    forceCreate?: boolean;
 +  /** Review acknowledgement belongs to one tenant and canonical package, not every use of a saved cart. */
 +  deploymentReview?: { tenantId: string; packageId: string };
- 
+
    // Explicit acknowledgement of a failed QA result for this exact version.
    qaOverride?: boolean;
 @@ -178,6 +188,9 @@ interface CartItemBase {
      removeAssignmentsFromPreviousApp: boolean;
    };
- 
+
 +  // HRM patch 0040: set when the item only uninstalls an app found on devices (Discovered apps)
 +  hrmRemoval?: { discoveredName: string; deviceCount?: number };
 +
@@ -8862,7 +8874,7 @@ index b55a2566e..707991de5 100644
 @@ -27,11 +27,11 @@ afterEach(async () => {
    vi.unstubAllGlobals();
  });
- 
+
 -async function render(assignments: PackageAssignment[], onChange: (next: PackageAssignment[]) => void) {
 +async function render(assignments: PackageAssignment[], onChange: (next: PackageAssignment[]) => void, removalOnly = false) {
    const node = document.createElement('div');
@@ -8871,11 +8883,11 @@ index b55a2566e..707991de5 100644
 -  await act(async () => root.render(createElement(AssignmentConfig, { assignments, onChange })));
 +  await act(async () => root.render(createElement(AssignmentConfig, { assignments, onChange, removalOnly })));
  }
- 
+
  const intentSelect = () =>
 @@ -46,7 +46,7 @@ async function chooseIntent(value: string) {
  }
- 
+
  async function searchAndPickGroup() {
 -  const input = document.querySelector<HTMLInputElement>('input[placeholder="Search Entra ID groups..."]')!;
 +  const input = document.querySelector<HTMLInputElement>('input[placeholder="Search Entra groups"]')!;
@@ -8884,21 +8896,21 @@ index b55a2566e..707991de5 100644
      setValue.call(input, 'Finance');
 @@ -63,7 +63,7 @@ async function searchAndPickGroup() {
  }
- 
+
  describe('AssignmentConfig intent for new groups', () => {
 -  it('offers Required, Available, Uninstall and Update Only before a group is added', async () => {
 +  it('offers Required, Available, Uninstall and Update only before a group is added', async () => {
      await render([{ type: 'allDevices', intent: 'required' }], vi.fn());
- 
+
      const select = intentSelect();
 @@ -82,7 +82,7 @@ describe('AssignmentConfig intent for new groups', () => {
      await render([{ type: 'allDevices', intent: 'required' }], onChange);
- 
+
      await chooseIntent('available');
 -    expect(document.body.textContent).toContain('Users can install it themselves from Company Portal.');
 +    expect(document.body.textContent).toContain('Staff can install the app from Company Portal.');
      await searchAndPickGroup();
- 
+
      expect(onChange).toHaveBeenLastCalledWith([
 @@ -122,4 +122,86 @@ describe('AssignmentConfig intent for new groups', () => {
        { type: 'exclusionGroup', intent: 'required', groupId: 'group-1', groupName: 'Finance Users' },
@@ -8992,9 +9004,9 @@ index c37c2837a..6d7a91965 100644
 --- a/lib/assignment-intents.ts
 +++ b/lib/assignment-intents.ts
 @@ -22,6 +22,15 @@ export function sanitizeAssignmentsForDispatch(
- 
+
  export type AssignmentIntent = PackageAssignment['intent'];
- 
+
 +/**
 + * HRM: Update only works through a Win32 requirement rule that checks the app is already installed.
 + * A Microsoft Store app has no requirement rules, so Update only would install on every computer in
@@ -9034,7 +9046,7 @@ index c37c2837a..6d7a91965 100644
 +    description: 'Intune installs the app only on computers that already have it.',
    },
  ];
- 
+
 diff --git a/lib/store-app-deploy.ts b/lib/store-app-deploy.ts
 index 6cb2331ca..8fc9a345c 100644
 --- a/lib/store-app-deploy.ts
@@ -9042,7 +9054,7 @@ index 6cb2331ca..8fc9a345c 100644
 @@ -4,6 +4,7 @@
   * Single API call - no packaging, no .intunewin, no GitHub Actions.
   */
- 
+
 +import { hasUpdateOnly, STORE_UPDATE_ONLY_PROBLEM } from '@/lib/assignment-intents';
  import type { StoreCartItem, PackageAssignment, IntuneAppCategorySelection } from '@/types/upload';
  import type { EspProfileSelection } from '@/types/esp';
@@ -9055,18 +9067,18 @@ index 6cb2331ca..8fc9a345c 100644
 +  if (hasUpdateOnly(item.assignments)) throw new Error(STORE_UPDATE_ONLY_PROBLEM);
    // Fetch icon as base64 if we have a Store CDN URL
    const largeIcon = await fetchIconAsBase64(item.iconPath);
- 
+
 @@ -126,8 +129,10 @@ async function applyStoreAssignments(
          target.deviceAndAppManagementAssignmentFilterType = assignment.filterType || 'include';
        }
- 
+
 -      // Map updateOnly to required (same as Win32 path)
 -      const intent = assignment.intent === 'updateOnly' ? 'required' : assignment.intent;
 +      // HRM: never turn Update only into Required here. A Store app has no requirement rule to hold it
 +      // to computers that already have the app, so it would install on every computer in the group.
 +      if (assignment.intent === 'updateOnly') throw new Error(STORE_UPDATE_ONLY_PROBLEM);
 +      const intent = assignment.intent;
- 
+
        const graphAssignment: Record<string, unknown> = {
          '@odata.type': '#microsoft.graph.mobileAppAssignment',
 diff --git a/lib/store-app-deploy.update-only.test.ts b/lib/store-app-deploy.update-only.test.ts
@@ -9093,7 +9105,7 @@ index 366a1c73a..dcc22f90c 100644
 --- a/app/api/intune/apps/deployed/config/route.ts
 +++ b/app/api/intune/apps/deployed/config/route.ts
 @@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
- 
+
      if (!supabase) {
        const job = await getDatabase().jobs.getLatestDeployed(
 -        user.userId, user.tenantId, wingetId, intuneAppId ?? undefined
@@ -9125,7 +9137,7 @@ index 96ff97ad2..8919bff41 100644
 @@ -172,6 +172,7 @@ export function ProgressStepper({
          </div>
        </div>
- 
+
 +      </div>
        {/* Status Message and Time */}
        <div className="flex items-center justify-between text-sm">

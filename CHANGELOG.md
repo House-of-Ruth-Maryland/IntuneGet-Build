@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Update the app's locked cross-spawn dependency from 7.0.6 to compatible 7.1.2 to clear the Windows command-injection advisories blocking the draft companion PR's production-dependency audit. Existing dependency ranges and the production deployment remain unchanged.
+
+- Add opt-in sign-in startup for explicitly enrolled isolated companion campaigns, using the existing unelevated UI and protected service ledger. Enrollment checks the pinned UI publisher and signed machine policy, supports removal without resetting choices, and uninstall removes its startup values. Native registration checks pass; automatic launch on a newly coordinated standard-user sign-in remains pending and production activation stays off.
+
+- Correct the isolated companion dialog's native structure packing on 64-bit Windows, check the interop layout before showing it, and keep rendering failures from being saved as user dismissals. Real dialog and install handoff acceptance remain pending; activation stays off.
+
+- Keep timed reminders inactive pending a supported install handoff. The Windows pilot verified saved choices and limits but found that repeated Retry exits eventually become an Intune failure during a long snooze. Add an isolated Windows companion prototype with signed user UI, a protected service ledger and a read-only prerequisite gate, so real target installs can remain silent. Native reporting, security and release-to-install latency still require pilot evidence. The server, hosted workflow and production feature switches do not activate this prototype; the existing draft reminder control stays hidden and defaults are unchanged.
+
 - UI/UX redesign across App updates, Review update, Inventory, App workspace, navigation, and dark mode:
   - Single-app Review update now opens as a right-hand slide-over sheet (matching Edit groups and Install dates) with app header metadata (icon, version jump, Major/Minor/Patch badge, publisher and release notes link when available), three structured sections (Who gets it with group pills and cached fleet install counts, When it installs with human-readable dates, How it installs with Install prompts, Restart, Settings source and compact links to Test with a pilot group and Open app workspace), inline Edit groups and Edit dates buttons that auto-refresh the review on save, and a soft gate for unassigned apps (amber warning, Assign groups button, and explicit checkbox to enable Upload unassigned version). Bulk Update all remains a centered modal with padded body, unassigned callout/confirmation, and white-on-purple button contrast.
   - App updates replaces the cramped bottom Automatic updates flex strip with a responsive 2-column card grid for Publishing window and How automatic updates install, surfaces cached device install counts and an amber No groups assigned warning with a quick Edit groups action on UpdateCard, and fixes primary button contrast (white text on purple).
