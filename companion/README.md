@@ -65,14 +65,46 @@ prototype binaries and a seven-day machine-bound manifest. This is test signing,
 publisher or production trust deployment. No private key/certificate/binary/evidence belongs in
 this public repository. Runtime artifacts are gitignored.
 
-The script installs only the isolated companion service and its protected directories. It does
-not enable user logon startup, show a dialog, call Graph or change an Intune assignment. Coordinate
-the first actual UI launch. Do not use this test certificate on staff devices.
+The script installs only the isolated companion service and its protected directories. Logon
+startup is opt-in with `-EnableLogonStartup`; without it the installer registers no UI startup.
+It never shows a dialog in an existing session, calls Graph or changes an Intune assignment.
+Coordinate the first actual UI launch or new sign-in. Do not use this test certificate on staff devices.
 
 `New-PilotCampaign.ps1` creates a separate signed test campaign as SYSTEM; it refuses to overwrite
 history. Keep boundary/security scenarios separate from a real user's saved choice. The harmless
 target writes only its own isolated version marker; that marker is the target's actual test
 installation, never a placeholder for staging another app.
+
+### Opt-in user sign-in startup
+
+On the approved VM, SYSTEM can enroll one existing campaign without reinstalling or resetting it:
+
+```powershell
+.\Set-PilotLogonStartup.ps1 -CampaignId <existing-campaign-guid>
+.\Test-PilotLogonStartup.ps1 -CampaignId <existing-campaign-guid>
+# Stop future sign-in launches for this campaign; preserve all saved choices:
+.\Set-PilotLogonStartup.ps1 -CampaignId <existing-campaign-guid> -Disable
+```
+
+Enrollment verifies the installed UI's pinned Authenticode publisher and the protected campaign's
+signature, machine audience and validity before writing a 64-bit HKLM `Run` value. Its command is
+the fixed quoted installed UI path and that campaign GUID; no caller-provided command is accepted.
+At a new interactive sign-in, Windows launches the existing `asInvoker` UI as the signed-in user,
+including a local standard user. This does not launch a SYSTEM dialog or grant access to state.
+The service's authenticated session pipe and protected ledger remain the authorities. A saved wait
+stays quiet without another deferral; Ready exits; an available choice uses the existing dialog.
+The per-session/campaign mutex suppresses duplicate shortcut/startup launches. No installer runs.
+
+Each explicitly enrolled campaign starts for users signing into this single pilot VM. Do not
+enroll every test campaign indiscriminately. Enrollment is idempotent and does not launch anything
+in a current session. Windows can delay `Run` processing, and user/startup policy can disable it;
+this prototype provides no guaranteed launch time or background reminder while signed out. See
+[Microsoft's Run key documentation](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys).
+The UI retries quietly if its trusted service is temporarily unavailable. A campaign that becomes
+Ready exits on each subsequent sign-in; remove its enrollment when retiring it. Uninstall removes
+only this prototype's named campaign startup values, in addition to its existing cleanup.
+Native logon launch, standard-user ownership and quiet waiting still require a coordinated sign-in
+acceptance check; successful registry readback alone does not prove Windows launched the UI.
 
 ## Required acceptance and cleanup
 
@@ -125,9 +157,16 @@ The first coordinated UI attempt did not establish a visible dialog and incorrec
 a dismissal without consuming a choice. Both native dialog structures now use the Win32
 one-byte packing, checked by a layout-only self-test. Failed native HRESULTs throw before a
 choice request, so a rendering failure cannot become a saved dismissal. Local and native ARM64
-layout checks pass; real rendering remains unverified. The recorded backoff is preserved.
-Real choices, reboot persistence, actual Intune reevaluation/install latency and final detection
-remain pending. Earlier legacy-script pilot evidence must not be treated as companion acceptance.
+layout checks pass. Subsequent coordinated ARM64 tests established real hour and Eastern Tomorrow
+choices, one consumed deferral per choice and quiet immediate reopening. The final-choice test
+retained its full promised hour, then the real gate returned `1` about ten seconds after expiry,
+with its original timestamp and count unchanged. A fresh separate local standard-user choice also
+passed, followed by a normal Windows restart: the automatic service resumed, all compared choice
+fields matched the pre-boot snapshot, the gate stayed `0` during the wait, and David confirmed
+shortcut reopening stayed quiet. These unassigned click fixtures do not establish a real target install.
+An earlier separate target installed through Intune after its three-day limit; user-release handoff,
+offline/reconnect reporting and remaining failure/detection acceptance still need evidence. Earlier
+legacy-script pilot evidence must not be treated as companion acceptance.
 
 The reduced-user native probe now passes own-session status, SYSTEM-only gate denial, protected
 directory write denial, invalid-action rejection and unchanged count/reminder/eligibility.
@@ -147,7 +186,14 @@ the actual user); it does not change existing desktop, UAC, service, process or 
 See Microsoft's [token information classes](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-token_information_class),
 [.NET group filtering](https://github.com/dotnet/runtime/blob/main/src/libraries/System.Security.Principal.Windows/src/System/Security/Principal/WindowsIdentity.cs),
 and [service configuration query](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-queryserviceconfigw).
-These targeted passes do not establish every native gate, a fresh standard-user sign-in or x64 acceptance.
+These targeted passes do not establish every native gate or x64 acceptance. The later separate
+standard-user sign-in and coordinated choice/reboot checks are described above.
+
+Sign-in registration passed five native checks: repeated enrollment, disable/re-enroll, rejecting
+an unknown campaign, exact 64-bit Run command with unrelated entries retained, and unchanged
+durable choice/eligibility fields. Only the fresh local D campaign is enrolled on the approved VM.
+Actual automatic launch on a new sign-in remains pending coordination; no extra sign-out or reboot
+was initiated for that test. Portable logic remains 27/27 and the UI Release build passes.
 
 The temporary probe task and diagnostic executable were removed. The isolated service, dedicated
 VM-only test trust and evidence are intentionally retained for the next coordinated pilot step;

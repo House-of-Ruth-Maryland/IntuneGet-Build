@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BundleZip,
       [Parameter(Mandatory)][guid]$CampaignId,
-      [Parameter(Mandatory)][guid]$DeploymentId)
+      [Parameter(Mandatory)][guid]$DeploymentId,
+      [switch]$EnableLogonStartup)
 $ErrorActionPreference='Stop'
 if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') {throw 'Run only as SYSTEM on the explicitly approved pilot VM.'}
 $install=Join-Path $env:ProgramFiles 'IntuneGetSnoozePilot'
@@ -58,5 +59,9 @@ Start-Service IntuneGetSnoozePilot
 if($LASTEXITCODE -ne 0){throw 'Native Windows logic self-tests failed'}
 $config|ConvertTo-Json
 Get-Service IntuneGetSnoozePilot|Select-Object Name,Status
-# UI/logon registration is deliberately not enabled here. Coordinate the real dialog first.
+if($EnableLogonStartup){
+    & (Join-Path $PSScriptRoot 'Set-PilotLogonStartup.ps1') -CampaignId $CampaignId
+}
+# Logon registration is opt-in and does not launch a UI in an existing session.
+# Coordinate the first new sign-in; all signed-in users on this pilot VM are in scope.
 # This script does not call Graph, modify Intune assignments, change feature switches, or touch the old pilot.

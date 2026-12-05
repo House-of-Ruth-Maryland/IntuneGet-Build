@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in sign-in startup for explicitly enrolled isolated companion campaigns, using the existing unelevated UI and protected service ledger. Enrollment checks the pinned UI publisher and signed machine policy, supports removal without resetting choices, and uninstall removes its startup values. Native registration checks pass; automatic launch on a newly coordinated standard-user sign-in remains pending and production activation stays off.
+
 - Correct the isolated companion dialog's native structure packing on 64-bit Windows, check the interop layout before showing it, and keep rendering failures from being saved as user dismissals. Real dialog and install handoff acceptance remain pending; activation stays off.
 
 - Keep timed reminders inactive pending a supported install handoff. The Windows pilot verified saved choices and limits but found that repeated Retry exits eventually become an Intune failure during a long snooze. Add an isolated Windows companion prototype with signed user UI, a protected service ledger and a read-only prerequisite gate, so real target installs can remain silent. Native reporting, security and release-to-install latency still require pilot evidence. The server, hosted workflow and production feature switches do not activate this prototype; the existing draft reminder control stays hidden and defaults are unchanged.
