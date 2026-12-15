@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update the app's locked cross-spawn dependency from 7.0.6 to 7.1.2 for the production dependency check.
 - Open Deployments shows the tenant list when any update start is unconfirmed or the
   batch is too large for a link. Confirmed batches still open their exact jobs.
 - Reports and CSV include more than 5,000 matching jobs. Above 100,000, they stop
