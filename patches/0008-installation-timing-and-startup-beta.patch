@@ -1248,14 +1248,17 @@ index 000000000..675152d4c
 +}
 diff --git a/components/hrm/AppWorkspace.test.ts b/components/hrm/AppWorkspace.test.ts
 new file mode 100644
-index 000000000..fb6533f81
+index 000000000..49dce981a
 --- /dev/null
 +++ b/components/hrm/AppWorkspace.test.ts
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,196 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot } from 'react-dom/client';
 +import { afterEach, expect, it, vi } from 'vitest';
++
++vi.mock('next/navigation', () => ({ useRouter: () => ({}) }));
++vi.mock('@/components/inventory/InventoryAppDetails', () => ({ InventoryAppDetails: () => null }));
 +
 +const state = vi.hoisted(() => ({
 +  otherTenant: false,
@@ -1447,12 +1450,14 @@ index 000000000..fb6533f81
 +});
 diff --git a/components/hrm/AppWorkspace.tsx b/components/hrm/AppWorkspace.tsx
 new file mode 100644
-index 000000000..7c02e08cf
+index 000000000..9e1e4b7e2
 --- /dev/null
 +++ b/components/hrm/AppWorkspace.tsx
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,239 @@
 +'use client';
 +import Link from 'next/link';
++import { useRouter } from 'next/navigation';
++import { InventoryAppDetails } from '@/components/inventory/InventoryAppDetails';
 +import { useEffect, useState } from 'react';
 +import { toast } from 'sonner';
 +import { AppIcon } from '@/components/AppIcon';
@@ -1493,6 +1498,8 @@ index 000000000..7c02e08cf
 +  const app = details.data?.app;
 +  const icon = useInventoryIcon(appId, Boolean(app));
 +  const [iconFailed, setIconFailed] = useState(false);
++  const [detailsOpen, setDetailsOpen] = useState(false);
++  const router = useRouter();
 +  useEffect(() => setIconFailed(false), [appId, icon.data?.icon?.value]);
 +  const family = ownTenant ? insights.data?.appId === appId ? insights.data.family ?? null : insights.data?.snapshot?.appId === appId ? insights.data.snapshot.wingetId : null : null;
 +  const current = useDeployedConfig(family, appId);
@@ -1527,7 +1534,7 @@ index 000000000..7c02e08cf
 +  };
 +
 +  if (details.isLoading) return <p role="status" className="p-6 text-text-secondary">Loading app workspace…</p>;
-+  if (!app || app.id.toLowerCase() !== appId.toLowerCase()) return <section className={section}><h1 className="text-xl font-semibold text-text-primary">App workspace unavailable</h1><p role="alert" className="text-text-secondary">{details.error?.message || 'This copy could not be confirmed.'}</p><Button variant="outline" onClick={() => void details.refetch()}>Try again</Button><Link className="block text-accent-cyan" href={inventoryHref}>Back to Inventory</Link></section>;
++  if (!app || app.id.toLowerCase() !== appId.toLowerCase()) return <section className={section}><h1 className="text-xl font-semibold text-text-primary">App workspace unavailable</h1><p role="alert" className="text-text-secondary">{details.error?.message || 'This copy could not be confirmed.'}</p><Button variant="outline" onClick={() => void details.refetch()}>Try again</Button><Link className="block text-accent-cyan" href={inventoryHref}>Back to Apps</Link></section>;
 +
 +  const saved = policy?.deployment_config;
 +  const savedGroups = saved?.assignments?.length ? saved.assignments : saved?.assignedGroups?.map(row => ({
@@ -1556,14 +1563,17 @@ index 000000000..7c02e08cf
 +  const showPilotSection = ownTenant && (appPilots.length > 0 || Boolean(pilots.error));
 +
 +  return <div className="mx-auto max-w-7xl space-y-4">
-+    <nav aria-label="Breadcrumb" className="text-sm"><Link href={inventoryHref} className="text-accent-cyan hover:underline"><span aria-hidden="true">← </span>Inventory</Link></nav>
-+    <header className="flex items-center gap-3">
++    <nav aria-label="Breadcrumb" className="text-sm"><Link href={inventoryHref} className="text-accent-cyan hover:underline"><span aria-hidden="true">← </span>Apps</Link></nav>
++    <header className="flex flex-wrap items-center gap-3">
 +      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-overlay/10 bg-bg-elevated">{icon.data?.icon?.value && !iconFailed ? <img onError={() => setIconFailed(true)} src={`data:${icon.data.icon.type || 'image/png'};base64,${icon.data.icon.value}`} alt={app.displayName} className="h-10 w-10 object-contain" /> : <AppIcon packageId={family || app.displayName} packageName={app.displayName} size="xl" className="h-12 w-12" />}</div>
-+      <div className="min-w-0">
++      <div className="min-w-0 flex-1 basis-44">
 +        <h1 className="break-words text-2xl font-semibold text-text-primary">{app.displayName}</h1>
 +        <p className="mt-1 text-sm text-text-secondary">Version in Intune: <span className="font-medium text-text-primary">{app.displayVersion || 'Version unavailable'}</span></p>
 +      </div>
++      <Button variant="outline" onClick={() => setDetailsOpen(true)}>App details</Button>
 +    </header>
++    {detailsOpen && <InventoryAppDetails appId={appId} inWorkspace onClose={() => setDetailsOpen(false)}
++      onDeleted={() => router.replace(inventoryHref)} onUpdate={name => router.push(`/dashboard/apps?q=${encodeURIComponent(name)}`)} />}
 +
 +    <section className={section} aria-label="Current release outcomes">
 +      {ownTenant ? <>
@@ -1874,7 +1884,7 @@ index 000000000..733c52589
 +});
 diff --git a/components/hrm/InstallationPolicyPanel.tsx b/components/hrm/InstallationPolicyPanel.tsx
 new file mode 100644
-index 000000000..6b43f4972
+index 000000000..3828414ec
 --- /dev/null
 +++ b/components/hrm/InstallationPolicyPanel.tsx
 @@ -0,0 +1,161 @@
@@ -1988,7 +1998,7 @@ index 000000000..6b43f4972
 +                <dt className="text-text-muted">Intune delivery</dt>
 +                <dd className="text-right font-medium text-text-primary">When Intune runs the assignment<span className="block text-xs font-normal text-text-muted">No fixed computer installation time</span></dd>
 +              </dl>}
-+              <Link href="/dashboard/inventory" onNavigate={e => { if (!canLeave()) e.preventDefault(); }} className="text-xs text-accent-cyan hover:underline">Open Inventory for install results</Link>
++              <Link href="/dashboard/inventory" onNavigate={e => { if (!canLeave()) e.preventDefault(); }} className="text-xs text-accent-cyan hover:underline">Open Apps for install results</Link>
 +            </details>
 +            <div className="flex flex-wrap gap-4 text-xs"><Link href="/dashboard/help#automatic-installation-policy" target="_blank" rel="noopener noreferrer" className="text-accent-cyan hover:underline">Automatic installation guide<span className="sr-only"> (opens in a new tab)</span></Link>
 +              {!appId && <span onClickCapture={e => { if (!canLeave()) e.stopPropagation(); }}><StartupInstallationsLink onOpen={() => setOpen(false)} /></span>}
@@ -5505,7 +5515,7 @@ index 000000000..6c3d4b39c
 +});
 diff --git a/components/hrm/EditAssignments.tsx b/components/hrm/EditAssignments.tsx
 new file mode 100644
-index 000000000..f66c9b083
+index 000000000..9048a082b
 --- /dev/null
 +++ b/components/hrm/EditAssignments.tsx
 @@ -0,0 +1,159 @@
@@ -5560,7 +5570,7 @@ index 000000000..f66c9b083
 +  const details = useAppDetails(appId);
 +  const app = details.data?.app;
 +  if (!app) return details.error ? <p role="alert" className="text-sm text-status-error">Could not read this app&apos;s groups from Intune. Close this panel and try again.</p> : <p role="status" className="text-sm text-text-secondary">Reading the groups from Intune…</p>;
-+  if (!app.assignments) return <p role="alert">Groups unavailable. Refresh Inventory before editing.</p>;
++  if (!app.assignments) return <p role="alert">Groups unavailable. Refresh Apps before editing.</p>;
 +  return <AssignmentEditor appId={appId} tenantId={tenantId} rows={app.assignments as unknown as GraphAssignment[]}
 +    appLabel={`${app.displayName} · ${app.displayVersion || 'Version unavailable'}`} names={app.assignmentGroupNames ?? {}} onSaved={onSaved} />;
 +}

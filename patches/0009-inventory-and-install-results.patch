@@ -1,8 +1,8 @@
 diff --git a/app/(app)/dashboard/inventory/page.tsx b/app/(app)/dashboard/inventory/page.tsx
-index d4fb43f0f..6486bd614 100644
+index d4fb43f0f..dc5d4bb51 100644
 --- a/app/(app)/dashboard/inventory/page.tsx
 +++ b/app/(app)/dashboard/inventory/page.tsx
-@@ -1,371 +1,187 @@
+@@ -1,371 +1,189 @@
  'use client';
  
 -import { useState, useMemo, useDeferredValue, useCallback, useEffect } from 'react';
@@ -16,6 +16,7 @@ index d4fb43f0f..6486bd614 100644
  import { Button } from '@/components/ui/button';
  import { useInventoryApps } from '@/hooks/use-inventory';
 +import { useHrmHome } from '@/hooks/useHrmHome';
++import { useAppInsights } from '@/hooks/useAppInsights';
 +import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 +import { useMspOptional } from '@/hooks/useMspOptional';
 +import { AppDriftPanel } from '@/components/hrm/AppInsights';
@@ -45,8 +46,8 @@ index d4fb43f0f..6486bd614 100644
 +
 +function InventoryLoading() {
 +  return <div className="space-y-4">
-+    <PageHeader title={<T>Inventory</T>} description={<T>Win32 apps in your tenant.</T>} />
-+    <SkeletonTable rows={6} columns={5} />
++    <PageHeader title={<T>Apps</T>} description={<T>Find an app in Intune, see who gets it and check installation results.</T>} />
++    <SkeletonTable rows={6} columns={2} />
 +  </div>;
 +}
 
@@ -111,7 +112,9 @@ index d4fb43f0f..6486bd614 100644
 -  const indexedApps = useMemo(() => apps.map(app => ({
 -    app, search: [app.displayName, app.publisher, app.description].join(' ').toLowerCase(),
 +  const home = useHrmHome(ownTenant);
-+  const { issues, missing } = useMemo(() => inventoryAttention(ownTenant ? home.data : undefined), [ownTenant, home.data]);
++  const checks = useAppInsights(undefined, ownTenant);
++  const alerts = ownTenant ? checks.data?.alerts : undefined;
++  const { issues, missing } = useMemo(() => inventoryAttention(ownTenant ? home.data : undefined, alerts), [ownTenant, home.data, alerts]);
 +  const [selectedAppId, setSelectedAppId] = useState(() => linkedAppId(params.get('app')));
 +  const [search, setSearch] = useState(params.get('q') ?? '');
 +  const [publisher, setPublisher] = useState(params.get('publisher'));
@@ -193,6 +196,7 @@ index d4fb43f0f..6486bd614 100644
 +  const { pageItems, setPage, nextPage, prevPage, ...pagination } = usePagination(filtered, { pageSize: PAGE_SIZE });
 +  const results = useRef<HTMLDivElement>(null);
 +  const focus = useRef(linkedAppId(params.get('focus')));
++  const loadingChecks = ownTenant && (attention === 'unassigned' ? checks.isPending : home.isPending);
 +  useEffect(() => { setPage(1); }, [needle, publisher, attention, order, sortBy, setPage]);
 +  // Restore by ID rather than an old page number: the inventory can change while an app is open.
    useEffect(() => {
@@ -234,7 +238,7 @@ index d4fb43f0f..6486bd614 100644
 -        duration: 0.4,
 -        ease: [0.25, 0.46, 0.45, 0.94] as const
 -      }
-+    if (!focus.current || !isComplete || (attention && home.isPending)) return;
++    if (!focus.current || !isComplete || (attention && loadingChecks)) return;
 +    const index = filtered.findIndex(row => row.id === focus.current);
 +    const targetPage = Math.floor(index / PAGE_SIZE) + 1;
 +    if (index >= 0 && pagination.page !== targetPage) { setPage(targetPage); return; }
@@ -242,7 +246,7 @@ index d4fb43f0f..6486bd614 100644
 +    link?.focus({ preventScroll: true });
 +    link?.scrollIntoView({ block: 'center' });
 +    focus.current = null;
-+  }, [filtered, pagination.page, isComplete, attention, home.isPending, setPage]);
++  }, [filtered, pagination.page, isComplete, attention, loadingChecks, setPage]);
 +
 +  const query = new URLSearchParams();
 +  if (search) query.set('q', search);
@@ -274,39 +278,7 @@ index d4fb43f0f..6486bd614 100644
 -        />
 -        <SkeletonGrid count={4} columns={4} variant="stat" />
 -        <SkeletonGrid count={6} columns={3} variant="content" />
-+  const Row = view === 'grid' ? InventoryAppCard : InventoryListRow;
-+  const unavailable = home.isError ? issueKeys : missing;
-+  const unmatched = attention && isComplete ? issues[attention].size - scoped.length : 0;
-+  const loadingChecks = ownTenant && home.isPending;
-+
-+  if (isLoading) return <InventoryLoading />;
-+  if (error && !data) return <AnimatedEmptyState icon={AlertCircle} title={<T>Failed to load inventory</T>}
-+    description={error.message} action={{ label: 'Try again', onClick: () => void refetch() }} />;
-+
-+  return <InventoryQuery.Provider value={query.toString()}>
-+    <div className="space-y-4">
-+      <PageHeader title={<T>Inventory</T>} description={<T>Win32 apps in your tenant.</T>} gradient gradientColors="mixed"
-+        actions={<Button variant="outline" aria-label="Refresh Inventory from Intune" disabled={isFetching || (ownTenant && home.isFetching)}
-+          onClick={() => { void refetch(); if (ownTenant) void home.refetch(); }}>
-+          <RefreshCw className={`size-4 ${isFetching ? 'animate-spin' : ''}`} /><T>Refresh</T>
-+        </Button>} />
-+      <InventoryFilters search={search} onSearchChange={setSearch} publishers={publishers} selectedPublisher={publisher}
-+        onPublisherChange={setPublisher} sortBy={sortBy} sortOrder={order}
-+        onSortChange={sort => { setSortBy(sort); setOrder(sort === 'created' || sort === 'modified' ? 'desc' : 'asc'); }}
-+        onSortOrderToggle={() => setOrder(order === 'asc' ? 'desc' : 'asc')}
-+        totalCount={scoped.length} filteredCount={filtered.length} viewMode={view} onViewModeChange={mode => {
-+          setView(mode);
-+          try { localStorage.setItem(VIEW_KEY, mode); } catch { /* Keep the in-memory choice. */ }
-+        }} />
-+      <div role="group" aria-label="Inventory filters" className="flex flex-wrap items-center gap-2 text-sm">
-+        <Button size="sm" variant={attention ? 'ghost' : 'secondary'} aria-pressed={!attention} onClick={() => setAttention(undefined)}>All apps ({apps.length})</Button>
-+        {ownTenant && issueKeys.map(key => (issues[key].size > 0 || attention === key || key === 'failed') &&
-+          <Button key={key} variant={attention === key ? 'secondary' : 'ghost'} size="sm" aria-pressed={attention === key}
-+            className={attention === key ? 'bg-accent-cyan/10 text-accent-cyan' : 'text-text-secondary'} onClick={() => setAttention(key)}>
-+            {inventoryFilters[key]} {(loadingChecks || unavailable.includes(key)) && !issues[key].size ? '—' : `(${issues[key].size})`}
-+          </Button>)}
-+        {(attention || search || publisher) && <button className="text-accent-cyan hover:underline" onClick={clear}>Clear filters</button>}
-       </div>
+-      </div>
 -    );
 -  }
 -
@@ -328,26 +300,57 @@ index d4fb43f0f..6486bd614 100644
 -            variant: 'secondary'
 -          }}
 -        />
++  const Row = view === 'grid' ? InventoryAppCard : InventoryListRow;
++  const unavailable = issueKeys.filter(key => key !== 'unassigned' && (home.isError || missing.includes(key)));
++  const unmatched = attention && isComplete ? issues[attention].size - scoped.length : 0;
++
++  if (isLoading) return <InventoryLoading />;
++  if (error && !data) return <AnimatedEmptyState icon={AlertCircle} title={<T>Failed to load inventory</T>}
++    description={error.message} action={{ label: 'Try again', onClick: () => void refetch() }} />;
++
++  return <InventoryQuery.Provider value={query.toString()}>
++    <div className="space-y-4">
++      <PageHeader title={<T>Apps</T>} description={<T>Find an app in Intune, see who gets it and check installation results.</T>} gradient gradientColors="mixed"
++        actions={<Button variant="outline" aria-label="Refresh apps from Intune" disabled={isFetching || (ownTenant && home.isFetching)}
++          onClick={() => { void refetch(); if (ownTenant) void home.refetch(); }}>
++          <RefreshCw className={`size-4 ${isFetching ? 'animate-spin' : ''}`} /><T>Refresh</T>
++        </Button>} />
++      <InventoryFilters search={search} onSearchChange={setSearch} publishers={publishers} selectedPublisher={publisher}
++        onPublisherChange={setPublisher} sortBy={sortBy} sortOrder={order}
++        onSortChange={sort => { setSortBy(sort); setOrder(sort === 'created' || sort === 'modified' ? 'desc' : 'asc'); }}
++        onSortOrderToggle={() => setOrder(order === 'asc' ? 'desc' : 'asc')}
++        totalCount={scoped.length} filteredCount={filtered.length} viewMode={view} onViewModeChange={mode => {
++          setView(mode);
++          try { localStorage.setItem(VIEW_KEY, mode); } catch { /* Keep the in-memory choice. */ }
++        }}>
++        {ownTenant && <select aria-label="App status" value={attention ?? ''} onChange={event => setAttention(issueKeys.find(key => key === event.target.value))}
++          className="h-9 min-w-0 max-w-full rounded-md border border-overlay/10 bg-bg-elevated px-2 text-sm text-text-primary">
++          <option value="">All apps ({apps.length})</option>
++          {issueKeys.map(key => <option key={key} value={key}>
++            {inventoryFilters[key]} {(missing.includes(key) || unavailable.includes(key)) && !issues[key].size ? '—' : `(${issues[key].size})`}
++          </option>)}
++        </select>}
++        {(attention || search || publisher) && <button className="text-sm text-accent-cyan hover:underline" onClick={clear}>Clear filters</button>}
++      </InventoryFilters>
 +      {error ? <p role="alert">Could not load the full inventory. <button className="underline" onClick={() => void refetch()}>Try again</button></p>
 +        : !isComplete && <p role="status">Loading the remaining inventory…</p>}
-+      {loadingChecks ? <p role="status">Checking install results…</p> : ownTenant && unavailable.length > 0 &&
++      {ownTenant && home.isPending ? <p role="status">Checking install results…</p> : ownTenant && unavailable.length > 0 &&
 +        <p role="alert" className="text-sm text-status-warning">Checks incomplete: {unavailable.map(key => inventoryFilters[key]).join(', ')}. <button className="underline" onClick={() => void home.refetch()}>Try again</button></p>}
 +      {unmatched > 0 && <p role="status" className="text-sm text-status-warning">{unmatched} of the reported apps could not be matched to the current inventory. Refresh, then check Intune if still missing.</p>}
-+      {!attention && !search && !publisher && <>
-+        <AppDriftPanel onOpen={setSelectedAppId} />
-+        {isComplete && <DuplicatesPanel apps={apps} onOpen={setSelectedAppId} onChanged={() => refetch()} />}
-+      </>}
++      {ownTenant && <AppDriftPanel checks={checks} onOpen={setSelectedAppId} />}
++      {attention === 'unassigned' && checks.data?.supported === false && <p role="status">Assignment checks are unavailable.</p>}
++      {isComplete && <DuplicatesPanel apps={apps} onOpen={setSelectedAppId} onChanged={() => refetch()} />}
 +      <div ref={results} tabIndex={-1} className="scroll-mt-20 space-y-1.5 outline-none">
 +        {filtered.length ? <>
 +          {view === 'list' && <InventoryListHeader />}
 +          <div className={view === 'list' ? 'space-y-1.5' : 'grid gap-4 md:grid-cols-2 xl:grid-cols-3'}>
 +            {pageItems.map(({ app, id }) => <div key={id} id={`inventory-${id}`} className="min-w-0">
-+              <Row app={app} isSelected={selectedAppId === app.id} onClick={() => setSelectedAppId(app.id)}
-+                issue={(attention ? [attention] : issueKeys).map(key => issues[key].get(id)).filter(Boolean).join(' · ')} />
++              <Row app={app} isSelected={selectedAppId === app.id} unassigned={issues.unassigned.has(id)}
++                issue={issueKeys.filter(key => key !== 'unassigned').map(key => issues[key].get(id)).filter(Boolean).join(' · ')} />
 +            </div>)}
 +          </div>
 +          <InventoryPagination {...pagination} totalItems={filtered.length} onNextPage={() => changePage(nextPage)} onPrevPage={() => changePage(prevPage)} />
-+        </> : isComplete && !(attention && (loadingChecks || unavailable.includes(attention))) && (
++        </> : isComplete && !(attention && (loadingChecks || missing.includes(attention) || unavailable.includes(attention))) && (
 +          search || publisher || attention ? <AnimatedEmptyState icon={Package} title="No apps match these filters" description="Try another filter or search." showOrbs={false} />
 +            : <AnimatedEmptyState icon={Package} title={<T>No Win32 apps found</T>} description={<T>Deploy your first app from the App catalog</T>}
 +              action={{ label: 'Browse App catalog', onClick: () => router.push('/dashboard/apps') }} />
@@ -527,7 +530,7 @@ index d4fb43f0f..6486bd614 100644
 -        onUpdate={handleUpdate}
 -      />
 +      {isComplete && apps.length > 0 && <details className="text-sm text-text-secondary">
-+        <summary className="cursor-pointer">Inventory summary</summary>
++        <summary className="cursor-pointer">App summary</summary>
 +        <p className="mt-2">Total apps: {apps.length} · Publishers: {publishers.length} · Modified in 30 days: {indexed.filter(row => row.modified >= Date.now() - 30 * 86400000).length} · System install: {apps.filter(app => app.installExperience?.runAsAccount === 'system').length}</p>
 +      </details>}
 +      <InventoryAppDetails appId={selectedAppId} onClose={() => {
@@ -733,7 +736,7 @@ index 000000000..7d599bd31
 +});
 diff --git a/app/api/hrm/install-status/route.ts b/app/api/hrm/install-status/route.ts
 new file mode 100644
-index 000000000..2b3dc11ca
+index 000000000..9d30fcc8f
 --- /dev/null
 +++ b/app/api/hrm/install-status/route.ts
 @@ -0,0 +1,54 @@
@@ -785,7 +788,7 @@ index 000000000..2b3dc11ca
 +    if (result.reason === 'too-soon') {
 +      return reply({ error: 'Install results were checked in the last 5 minutes. Try again later.', retryAt: result.retryAt }, 429);
 +    }
-+    if (result.reason === 'not-newest') return reply({ error: 'Only the newest copy can be checked. Open the newest copy in Inventory.' }, 409);
++    if (result.reason === 'not-newest') return reply({ error: 'Only the newest copy can be checked. Open the newest copy in Apps.' }, 409);
 +    return reply({ error: "Couldn't read install results from Intune. The last results are kept. Try again in 5 minutes." }, 424);
 +  } catch {
 +    return reply({ error: "Couldn't check install results. The last results are kept. Try again in 5 minutes." }, 500);
@@ -1494,10 +1497,10 @@ index 000000000..68f1e9636
 +}
 diff --git a/components/hrm/AppInsights.test.ts b/components/hrm/AppInsights.test.ts
 new file mode 100644
-index 000000000..8fb41a1ff
+index 000000000..0b6eca63b
 --- /dev/null
 +++ b/components/hrm/AppInsights.test.ts
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,75 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -1505,6 +1508,7 @@ index 000000000..8fb41a1ff
 +import { summarizeAssignments, type AppSnapshot } from '@/lib/hrm/app-insights';
 +const state = vi.hoisted(() => ({ value: {} as Record<string, unknown>, mutate: vi.fn() }));
 +vi.mock('@/hooks/useAppInsights', () => ({ useAppInsights: () => state.value }));
++import type { useAppInsights } from '@/hooks/useAppInsights';
 +import { AppDriftPanel, AppActivityTimeline } from './AppInsights';
 +const A = '11111111-1111-4111-8111-111111111111';
 +let root: Root;
@@ -1514,7 +1518,7 @@ index 000000000..8fb41a1ff
 +afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; });
 +describe('activity and drift screens', () => {
 +  it('shows the before/after difference, last successful check, and reviews the displayed revision', async () => {
-+    await act(async () => root.render(createElement(AppDriftPanel, { onOpen: vi.fn() })));
++    await act(async () => root.render(createElement(AppDriftPanel, { checks: state.value as ReturnType<typeof useAppInsights>, onOpen: vi.fn() })));
 +    expect(document.body.textContent).toContain('Previously'); expect(document.body.textContent).toContain('All devices'); expect(document.body.textContent).toContain('Now');
 +    expect(document.body.textContent).toContain('Last successful check');
 +    const review = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Mark reviewed')!;
@@ -1527,8 +1531,8 @@ index 000000000..8fb41a1ff
 +    row.assignments = assignments;
 +    row.change = { before: assignments, after: [...assignments], observedAt: row.checkedAt };
 +    state.value.data = { supported: true, alerts: [row] };
-+    await act(async () => root.render(createElement(AppDriftPanel, { onOpen: vi.fn() })));
-+    expect(document.body.textContent).toContain('No group changes to review.');
++    await act(async () => root.render(createElement(AppDriftPanel, { checks: state.value as ReturnType<typeof useAppInsights>, onOpen: vi.fn() })));
++    expect(document.querySelector('summary')?.textContent).toBe('Assignment checks');
 +    expect(document.body.textContent).not.toContain('Mark reviewed');
 +    expect(document.body.textContent).not.toContain('Previously');
 +  });
@@ -1539,7 +1543,7 @@ index 000000000..8fb41a1ff
 +    const row = snapshot();
 +    row.change = { before: assignment('showAll'), after: assignment('hideAll'), observedAt: row.checkedAt };
 +    state.value.data = { supported: true, alerts: [row] };
-+    await act(async () => root.render(createElement(AppDriftPanel, { onOpen: vi.fn() })));
++    await act(async () => root.render(createElement(AppDriftPanel, { checks: state.value as ReturnType<typeof useAppInsights>, onOpen: vi.fn() })));
 +    expect(document.body.textContent).toContain('Notifications: Show all');
 +    expect(document.body.textContent).toContain('Notifications: Hide all');
 +    expect(document.body.textContent).not.toContain('optimization');
@@ -1548,7 +1552,7 @@ index 000000000..8fb41a1ff
 +
 +  it('offers activity when the app is gone and keeps persistent missing warnings after review', async () => {
 +    state.value.data = { supported: true, alerts: [{ ...snapshot(), exists: false, reviewedRevision: 3 }] };
-+    const open = vi.fn(); await act(async () => root.render(createElement(AppDriftPanel, { onOpen: open })));
++    const open = vi.fn(); await act(async () => root.render(createElement(AppDriftPanel, { checks: state.value as ReturnType<typeof useAppInsights>, onOpen: open })));
 +    expect(document.body.textContent).toContain('no longer in Intune');
 +    const activity = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Open activity')!;
 +    await act(async () => activity.click()); expect(open).toHaveBeenCalledWith(A);
@@ -1556,7 +1560,7 @@ index 000000000..8fb41a1ff
 +  });
 +  it('retains the review for an unreviewed change on a missing copy', async () => {
 +    state.value.data = { supported: true, alerts: [{ ...snapshot(), exists: false }] };
-+    await act(async () => root.render(createElement(AppDriftPanel, { onOpen: vi.fn() })));
++    await act(async () => root.render(createElement(AppDriftPanel, { checks: state.value as ReturnType<typeof useAppInsights>, onOpen: vi.fn() })));
 +    expect(document.body.textContent).toContain('Last recorded group change');
 +    expect(document.body.textContent).toContain('Mark reviewed');
 +    expect(document.body.textContent).not.toContain('No group changes to review');
@@ -1574,10 +1578,10 @@ index 000000000..8fb41a1ff
 +});
 diff --git a/components/hrm/AppInsights.tsx b/components/hrm/AppInsights.tsx
 new file mode 100644
-index 000000000..acccb4b38
+index 000000000..f2f8c8441
 --- /dev/null
 +++ b/components/hrm/AppInsights.tsx
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,169 @@
 +'use client';
 +import { useAppInsights } from '@/hooks/useAppInsights';
 +import { GUID, hasUnreviewedChange, needsReview, type AssignmentSummary, type AppSnapshot } from '@/lib/hrm/app-insights';
@@ -1682,56 +1686,48 @@ index 000000000..acccb4b38
 +  return <div className="mt-2 rounded-lg border border-overlay/10 bg-bg-surface p-3 text-text-secondary"><AssignmentDifference snapshot={data.snapshot} changesOnly={changesOnly} /></div>;
 +}
 +
-+export function AppDriftPanel({ onOpen }: { onOpen: (id: string) => void }) {
-+  const { data, isLoading, error, refetch, action } = useAppInsights();
++export function AppDriftPanel({ checks, onOpen }: { checks: ReturnType<typeof useAppInsights>; onOpen: (id: string) => void }) {
++  const { data, isLoading, error, refetch, action } = checks;
 +  if (data?.supported === false) return null;
 +  const alerts = data?.alerts ?? [];
 +  const changes = alerts.filter(s => s.exists && hasUnreviewedChange(s));
 +  const missing = alerts.filter(s => !s.exists);
-+  const unassigned = alerts.filter(s => s.exists && !hasUnreviewedChange(s) && !s.assignments.some(a => a.installs));
-+  if (data && !alerts.length && !error && !action.error && !action.data) {
-+    return <section aria-label="Group changes to review" className="flex flex-wrap items-center gap-x-4 text-sm text-text-secondary">
-+      No group changes to review.
-+      <button className={button} disabled={action.isPending} onClick={() => action.mutate({ action: 'check' })}>{action.isPending ? 'Checking…' : 'Check now'}</button>
-+    </section>;
-+  }
-+  return <section className="mb-6 rounded-xl border border-overlay/10 bg-bg-surface p-4" aria-label="Group changes to review">
-+    <div className="flex items-center justify-between gap-3">
-+      <h2 className="font-semibold text-text-primary">Group changes to review</h2>
-+      <button className={button} disabled={action.isPending} onClick={() => action.mutate({ action: 'check' })}>{action.isPending && action.variables?.action === 'check' ? 'Checking…' : 'Check now'}</button>
-+    </div>
-+    <p className="mt-1 text-xs text-text-muted">Checks run at 3:30 AM and 3:30 PM, Maryland time.</p>
-+    {isLoading && <p className="mt-3 text-sm text-text-muted">Loading saved checks…</p>}
-+    {error && <p role="alert" className="mt-3 text-sm text-status-error">{error.message} <button className={button} onClick={() => refetch()}>Try again</button></p>}
-+    {action.error && <p role="alert" className="mt-3 text-sm text-status-error">{action.error.message}</p>}
-+    {action.data && <p role="status" className="mt-2 text-xs text-text-secondary">{action.data.reviewed ? 'Change marked reviewed.' : `Checked ${action.data.checked ?? 0} apps.`}{action.data.errors > 0 ? ` Could not check ${action.data.errors}; their last successful checks are kept.` : ''}</p>}
-+    {data && !alerts.some(hasUnreviewedChange) && <p className="mt-2 text-sm text-text-secondary">No group changes to review.</p>}
-+    {changes.map(s => <details key={s.appId} className="mt-2 border-t border-overlay/10 pt-1">
-+      <summary className="cursor-pointer py-2 text-sm font-medium text-text-primary">{s.displayName} {s.version}</summary>
-+      <AssignmentDifference snapshot={s} />
-+      <p className="mt-2 text-xs text-text-muted">Last successful check: {date(s.checkedAt)}</p>
-+      <div className="mt-2 flex flex-wrap items-center gap-4">
-+        <button className={button} disabled={action.isPending} onClick={() => action.mutate({ action: 'review', appId: s.appId, revision: s.revision })}>Mark reviewed</button>
-+        <button className={button} onClick={() => onOpen(s.appId)}>Open app</button>
++  return <section className="text-sm text-text-secondary" aria-label="Assignment checks">
++    {error && <p role="alert">{error.message} <button className={button} onClick={() => refetch()}>Try again</button></p>}
++    <details>
++      <summary className="cursor-pointer py-1">Assignment checks
++        {isLoading && ' · Loading…'}
++        {changes.length > 0 && <span className="text-status-warning"> · Group changes to review ({changes.length})</span>}
++        {missing.length > 0 && ` · Copies no longer in Intune (${missing.length})`}
++        {(action.error || action.data?.errors > 0) && <span className="text-status-warning"> · Check incomplete</span>}
++      </summary>
++      <div className="flex items-center justify-between gap-3">
++        <p className="text-xs text-text-muted">Checks run at 3:30 AM and 3:30 PM, Maryland time.</p>
++        <button className={button} disabled={action.isPending} onClick={() => action.mutate({ action: 'check' })}>{action.isPending && action.variables?.action === 'check' ? 'Checking…' : 'Check now'}</button>
 +      </div>
-+    </details>)}
-+    {missing.length > 0 && <details className="mt-2 border-t border-overlay/10">
-+      <summary className="cursor-pointer py-2 text-sm">Copies no longer in Intune ({missing.length})</summary>
-+      {missing.map(s => <div key={s.appId} className="flex flex-wrap items-center gap-3 py-1 text-sm">
-+        <span>{s.displayName} {s.version}</span><button className={button} onClick={() => onOpen(s.appId)}>Open activity</button>
-+        <a className={button} href={intuneAppUrl(s.appId)} target="_blank" rel="noopener noreferrer">{OPEN_IN_INTUNE}</a>
-+        {hasUnreviewedChange(s) && <details className="basis-full"><summary className="cursor-pointer">Last recorded group change</summary>
-+          <AssignmentDifference snapshot={s} changesOnly />
++      {action.error && <p role="alert" className="mt-3 text-sm text-status-error">{action.error.message}</p>}
++      {action.data && <p role="status" className="mt-2 text-xs text-text-secondary">{action.data.reviewed ? 'Change marked reviewed.' : `Checked ${action.data.checked ?? 0} apps.`}{action.data.errors > 0 ? ` Could not check ${action.data.errors}; their last successful checks are kept.` : ''}</p>}
++      {changes.map(s => <details key={s.appId} className="mt-2 border-t border-overlay/10 pt-1">
++        <summary className="cursor-pointer py-2 text-sm font-medium text-text-primary">{s.displayName} {s.version}</summary>
++        <AssignmentDifference snapshot={s} />
++        <p className="mt-2 text-xs text-text-muted">Last successful check: {date(s.checkedAt)}</p>
++        <div className="mt-2 flex flex-wrap items-center gap-4">
 +          <button className={button} disabled={action.isPending} onClick={() => action.mutate({ action: 'review', appId: s.appId, revision: s.revision })}>Mark reviewed</button>
-+        </details>}
-+      </div>)}
-+    </details>}
-+    {unassigned.length > 0 && <details className="mt-2 border-t border-overlay/10">
-+      <summary className="cursor-pointer py-2 text-sm text-text-secondary">No install assignments ({unassigned.length})</summary>
-+      {unassigned.map(s => <div key={s.appId} className="flex flex-wrap items-center gap-3 py-1 text-sm">
-+        <span>{s.displayName} {s.version}</span><button className={button} onClick={() => onOpen(s.appId)}>Open app</button>
-+      </div>)}
-+    </details>}
++          <button className={button} onClick={() => onOpen(s.appId)}>Open app</button>
++        </div>
++      </details>)}
++      {missing.length > 0 && <details className="mt-2 border-t border-overlay/10">
++        <summary className="cursor-pointer py-2 text-sm">Copies no longer in Intune ({missing.length})</summary>
++        {missing.map(s => <div key={s.appId} className="flex flex-wrap items-center gap-3 py-1 text-sm">
++          <span>{s.displayName} {s.version}</span><button className={button} onClick={() => onOpen(s.appId)}>Open activity</button>
++          <a className={button} href={intuneAppUrl(s.appId)} target="_blank" rel="noopener noreferrer">{OPEN_IN_INTUNE}</a>
++          {hasUnreviewedChange(s) && <details className="basis-full"><summary className="cursor-pointer">Last recorded group change</summary>
++            <AssignmentDifference snapshot={s} changesOnly />
++            <button className={button} disabled={action.isPending} onClick={() => action.mutate({ action: 'review', appId: s.appId, revision: s.revision })}>Mark reviewed</button>
++          </details>}
++        </div>)}
++      </details>}
++    </details>
 +  </section>;
 +}
 +
@@ -2065,10 +2061,10 @@ index 3d41c1b63..51ce2e5e5 100644
          {label}
        </h4>
 diff --git a/components/inventory/InventoryAppCard.tsx b/components/inventory/InventoryAppCard.tsx
-index 267d2600e..78ec7183c 100644
+index 267d2600e..1a38e3ee4 100644
 --- a/components/inventory/InventoryAppCard.tsx
 +++ b/components/inventory/InventoryAppCard.tsx
-@@ -1,22 +1,27 @@
+@@ -1,62 +1,39 @@
  'use client';
 +import { InventoryWorkspaceLink } from '@/components/inventory/InventoryWorkspaceLink';
 +import { appWorkspaceUrl } from '@/lib/hrm/rollout-workspace';
@@ -2084,23 +2080,39 @@ index 267d2600e..78ec7183c 100644
  
  interface InventoryAppCardProps {
    app: InventoryListApp;
-   onClick: () => void;
+-  onClick: () => void;
++  unassigned?: boolean;
    isSelected?: boolean;
 +  issue?: string;
  }
 
  export const InventoryAppCard = memo(function InventoryAppCard({
    app,
-   onClick,
+-  onClick,
++  unassigned,
    isSelected,
 +  issue,
  }: InventoryAppCardProps) {
    const prefersReducedMotion = useReducedMotion();
    const { data: iconData } = useInventoryIcon(app.id, app.hasIcon);
-@@ -38,25 +43,12 @@ export const InventoryAppCard = memo(function InventoryAppCard({
-     return `${mb.toFixed(1)} MB`;
-   };
+   const largeIcon = iconData?.icon;
+   const [iconError, setIconError] = useState(false);
  
+-  const formatDate = (dateString: string) => {
+-    return new Date(dateString).toLocaleDateString('en-US', {
+-      month: 'short',
+-      day: 'numeric',
+-      year: 'numeric',
+-    });
+-  };
+-
+-  const formatSize = (bytes: number | null) => {
+-    if (!bytes) return 'Unknown';
+-    const mb = bytes / (1024 * 1024);
+-    if (mb < 1) return `${Math.round(bytes / 1024)} KB`;
+-    return `${mb.toFixed(1)} MB`;
+-  };
+-
 -  const handleKeyDown = (e: React.KeyboardEvent) => {
 -    if (e.key === 'Enter' || e.key === ' ') {
 -      e.preventDefault();
@@ -2121,11 +2133,11 @@ index 267d2600e..78ec7183c 100644
        transition={{ duration: 0.2 }}
        className={cn(
 -        'bg-bg-elevated rounded-xl border p-5 cursor-pointer transition-all shadow-soft',
-+        'bg-bg-elevated rounded-xl border p-5 transition-all shadow-soft',
++        'relative bg-bg-elevated rounded-xl border p-5 transition-all shadow-soft',
          isSelected
            ? 'border-accent-cyan/40 shadow-glow-cyan bg-accent-cyan/[0.02]'
            : 'border-overlay/5 hover:border-overlay/10 hover:shadow-soft-md'
-@@ -68,7 +60,7 @@ export const InventoryAppCard = memo(function InventoryAppCard({
+@@ -68,7 +45,7 @@ export const InventoryAppCard = memo(function InventoryAppCard({
            {largeIcon?.value && !iconError ? (
              <img
                src={`data:${largeIcon.type || 'image/png'};base64,${largeIcon.value}`}
@@ -2134,7 +2146,7 @@ index 267d2600e..78ec7183c 100644
                className="w-9 h-9 rounded"
                onError={() => setIconError(true)}
              />
-@@ -78,11 +70,19 @@ export const InventoryAppCard = memo(function InventoryAppCard({
+@@ -78,11 +55,20 @@ export const InventoryAppCard = memo(function InventoryAppCard({
          </div>
 
          {/* App Info */}
@@ -2143,11 +2155,12 @@ index 267d2600e..78ec7183c 100644
 -            {app.displayName}
 +        <div className="flex-1 min-w-0 [overflow-wrap:anywhere]">
 +          <h3 className="text-text-primary font-semibold text-[15px] leading-snug">
-+            <InventoryWorkspaceLink href={appWorkspaceUrl(app.id)} className="hover:text-accent-cyan hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan">
++            <InventoryWorkspaceLink href={appWorkspaceUrl(app.id)} className="after:absolute after:inset-0 hover:text-accent-cyan hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan">
 +              {app.displayName}
 +            </InventoryWorkspaceLink>
            </h3>
 -          <div className="flex items-center gap-2 mt-1">
++          {unassigned && <p className="mt-1 text-xs text-text-secondary">No install assignments</p>}
 +          {issue && (
 +            <p className="mt-1 flex items-start gap-1 text-xs font-medium text-amber-700 dark:text-amber-300">
 +              <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />
@@ -2158,7 +2171,7 @@ index 267d2600e..78ec7183c 100644
              {app.publisher && (
                <span className="text-sm text-text-secondary truncate">
                  {app.publisher}
-@@ -93,10 +93,12 @@ export const InventoryAppCard = memo(function InventoryAppCard({
+@@ -93,24 +79,10 @@ export const InventoryAppCard = memo(function InventoryAppCard({
                  v{app.displayVersion}
                </span>
              )}
@@ -2166,30 +2179,35 @@ index 267d2600e..78ec7183c 100644
 +            <PreviousCopyTag appId={app.id} />
            </div>
  
-           {/* Metadata */}
+-          {/* Metadata */}
 -          <div className="flex items-center gap-3 mt-3 text-xs text-text-muted">
-+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-3 text-xs text-text-muted">
-             <span>{formatDate(app.createdDateTime)}</span>
-             {app.size && (
-               <>
-@@ -120,6 +122,14 @@ export const InventoryAppCard = memo(function InventoryAppCard({
+-            <span>{formatDate(app.createdDateTime)}</span>
+-            {app.size && (
+-              <>
+-                <span className="text-text-muted/40">&#183;</span>
+-                <span>{formatSize(app.size)}</span>
+-              </>
+-            )}
+-            {app.installExperience?.runAsAccount && (
+-              <>
+-                <span className="text-text-muted/40">&#183;</span>
+-                <span className="capitalize">{app.installExperience.runAsAccount}</span>
+-              </>
+-            )}
+-          </div>
+         </div>
+       </div>
+
+@@ -120,6 +92,6 @@ export const InventoryAppCard = memo(function InventoryAppCard({
            {app.description}
          </p>
        )}
 -    </motion.div>
-+      <button
-+        type="button"
-+        onClick={onClick}
-+        aria-label={issue ? `Review ${app.displayName}` : `View details for ${app.displayName}`}
-+        className="mt-2 rounded-lg border border-overlay/15 px-3 py-2 text-sm text-text-secondary hover:bg-overlay/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan"
-+      >
-+        {issue ? 'Review' : 'Details'}
-+      </button>
 +    </motion.article>
    );
  });
 diff --git a/components/inventory/InventoryAppDetails.tsx b/components/inventory/InventoryAppDetails.tsx
-index 5e9631f0e..66c603f6d 100644
+index 5e9631f0e..61ba9718f 100644
 --- a/components/inventory/InventoryAppDetails.tsx
 +++ b/components/inventory/InventoryAppDetails.tsx
 @@ -1,7 +1,21 @@
@@ -2215,8 +2233,17 @@ index 5e9631f0e..66c603f6d 100644
  import { Button } from '@/components/ui/button';
  import { SlidePanel } from '@/components/dashboard/animations/SlidePanel';
  import { useAppDetails } from '@/hooks/use-inventory';
-@@ -17,6 +31,8 @@ interface InventoryAppDetailsProps {
- export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDetailsProps) {
+@@ -11,12 +25,16 @@ import { assignmentTargetLabel } from '@/lib/intune/assignment-group-names';
+ interface InventoryAppDetailsProps {
+   appId: string | null;
+   onClose: () => void;
++  inWorkspace?: boolean;
++  onDeleted?: () => void;
+   onUpdate?: (wingetId: string) => void;
+ }
+
+-export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDetailsProps) {
++export function InventoryAppDetails({ appId, onClose, inWorkspace, onDeleted, onUpdate }: InventoryAppDetailsProps) {
    const { data, isLoading, error, refetch } = useAppDetails(appId);
    const app = data?.app;
 +  // HRM patch 0015: custom apps deployed by IntuneGet get "Deploy new version".
@@ -2224,7 +2251,7 @@ index 5e9631f0e..66c603f6d 100644
  
    const formatDate = (dateString: string) => {
      return new Date(dateString).toLocaleDateString('en-US', {
-@@ -38,10 +54,10 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
+@@ -38,10 +56,10 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
  
    const getAssignmentIntent = (intent: IntuneAppAssignment['intent']) => {
      const intents: Record<string, { label: string; className: string }> = {
@@ -2239,7 +2266,7 @@ index 5e9631f0e..66c603f6d 100644
      };
      return intents[intent] || { label: intent, className: 'bg-overlay/5 text-text-muted' };
    };
-@@ -61,7 +77,7 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
+@@ -61,7 +79,7 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
        </div>
        <div className="flex-1 min-w-0">
          <h3 className="text-xl font-semibold text-text-primary truncate">{app.displayName}</h3>
@@ -2248,7 +2275,7 @@ index 5e9631f0e..66c603f6d 100644
          {app.displayVersion && (
            <span className="inline-block mt-1 text-xs bg-accent-cyan/10 text-accent-cyan px-2 py-0.5 rounded-full">
              v{app.displayVersion}
-@@ -73,20 +89,35 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
+@@ -73,20 +91,35 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
          size="sm"
          onClick={() => refetch()}
          disabled={isLoading}
@@ -2287,7 +2314,7 @@ index 5e9631f0e..66c603f6d 100644
      </Button>
    ) : undefined;
  
-@@ -96,8 +127,9 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
+@@ -96,8 +129,9 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
        onClose={onClose}
        width="lg"
        direction="right"
@@ -2298,7 +2325,7 @@ index 5e9631f0e..66c603f6d 100644
      >
        {/* Loading State */}
        {isLoading && (
-@@ -110,25 +142,43 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
+@@ -110,25 +144,44 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
        {error && (
          <div className="flex flex-col items-center justify-center py-12 text-text-secondary">
            <AlertCircle className="w-12 h-12 text-status-error mb-4" />
@@ -2330,11 +2357,12 @@ index 5e9631f0e..66c603f6d 100644
 +              Find in App catalog (0014), Go back to previous version (0037), Retire app (0038). */}
 +          {appId && (
 +            <section aria-labelledby="inventory-app-actions" className="space-y-3" data-testid="inventory-app-actions">
-+              <InventoryWorkspaceLink href={appWorkspaceUrl(appId)} className="inline-block text-sm text-accent-cyan hover:underline">Open app workspace</InventoryWorkspaceLink><h4 id="inventory-app-actions" className="text-sm font-semibold text-text-secondary">Actions</h4>
++              {!inWorkspace && <InventoryWorkspaceLink href={appWorkspaceUrl(appId)} className="inline-block text-sm text-accent-cyan hover:underline">Open app workspace</InventoryWorkspaceLink>}
++              <h4 id="inventory-app-actions" className="text-sm font-semibold text-text-secondary">Actions</h4>
 +              <div data-action="timing" className="empty:hidden"><AppTimingPanel appId={appId} groupNames={app.assignmentGroupNames} /></div>
 +              {versionAction && <div data-action="version" className="empty:hidden">{versionAction}</div>}
 +              <div data-action="rollback" className="empty:hidden"><RollbackPanel appId={appId} /></div>
-+              <div data-action="retire" className="empty:hidden"><RetirePanel appId={appId} onDeleted={onClose} /></div>
++              <div data-action="retire" className="empty:hidden"><RetirePanel appId={appId} onDeleted={onDeleted ?? onClose} /></div>
 +            </section>
 +          )}
 +
@@ -2346,7 +2374,7 @@ index 5e9631f0e..66c603f6d 100644
                  Description
                </h4>
                <p className="text-sm text-text-secondary leading-relaxed">{app.description}</p>
-@@ -138,23 +188,33 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
+@@ -138,23 +191,33 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
            {/* Commands */}
            <div className="space-y-4">
              {app.installCommandLine && (
@@ -2387,7 +2415,7 @@ index 5e9631f0e..66c603f6d 100644
                    return (
                      <div
                        key={assignment.id}
-@@ -173,23 +233,23 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
+@@ -173,23 +236,23 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
                                assignment.target,
                                app.assignmentGroupNames,
                                app.assignmentGroupLookupFailures
@@ -2417,7 +2445,7 @@ index 5e9631f0e..66c603f6d 100644
                Details
              </h4>
              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-@@ -210,12 +270,14 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
+@@ -210,12 +273,14 @@ export function InventoryAppDetails({ appId, onClose, onUpdate }: InventoryAppDe
                />
                <MetadataItem
                  icon={User}
@@ -2434,10 +2462,10 @@ index 5e9631f0e..66c603f6d 100644
            {(app.developer || app.owner || app.notes) && (
              <div className="space-y-3 pt-4 border-t border-overlay/5">
 diff --git a/components/inventory/InventoryListRow.tsx b/components/inventory/InventoryListRow.tsx
-index eba518fc0..901a6970a 100644
+index eba518fc0..ebb8dc97a 100644
 --- a/components/inventory/InventoryListRow.tsx
 +++ b/components/inventory/InventoryListRow.tsx
-@@ -1,24 +1,28 @@
+@@ -1,110 +1,74 @@
  'use client';
 +import { InventoryWorkspaceLink } from '@/components/inventory/InventoryWorkspaceLink';
 +import { inventoryColumns } from './InventoryListHeader';
@@ -2454,14 +2482,16 @@ index eba518fc0..901a6970a 100644
  
  interface InventoryListRowProps {
    app: InventoryListApp;
-   onClick: () => void;
+-  onClick: () => void;
++  unassigned?: boolean;
    isSelected?: boolean;
 +  issue?: string;
  }
 
  export const InventoryListRow = memo(function InventoryListRow({
    app,
-   onClick,
+-  onClick,
++  unassigned,
    isSelected,
 +  issue,
  }: InventoryListRowProps) {
@@ -2469,10 +2499,22 @@ index eba518fc0..901a6970a 100644
    const { data: iconData } = useInventoryIcon(app.id, app.hasIcon);
    const largeIcon = iconData?.icon;
    const [iconError, setIconError] = useState(false);
-@@ -38,73 +42,63 @@ export const InventoryListRow = memo(function InventoryListRow({
-     return `${mb.toFixed(1)} MB`;
-   };
  
+-  const formatDate = (dateString: string) => {
+-    return new Date(dateString).toLocaleDateString('en-US', {
+-      month: 'short',
+-      day: 'numeric',
+-      year: 'numeric',
+-    });
+-  };
+-
+-  const formatSize = (bytes: number | null) => {
+-    if (!bytes) return '--';
+-    const mb = bytes / (1024 * 1024);
+-    if (mb < 1) return `${Math.round(bytes / 1024)} KB`;
+-    return `${mb.toFixed(1)} MB`;
+-  };
+-
 -  const handleKeyDown = (e: React.KeyboardEvent) => {
 -    if (e.key === 'Enter' || e.key === ' ') {
 -      e.preventDefault();
@@ -2494,7 +2536,7 @@ index eba518fc0..901a6970a 100644
        className={cn(
 -        'bg-bg-elevated rounded-lg border px-4 py-3 flex items-center gap-4 cursor-pointer transition-all group',
 +        inventoryColumns,
-+        'grid grid-cols-[minmax(0,1fr)_auto] gap-y-2 rounded-lg border bg-bg-elevated py-2 transition-colors',
++        'relative grid grid-cols-1 gap-y-2 rounded-lg border bg-bg-elevated py-2 transition-colors',
          isSelected
            ? 'border-accent-cyan/40 shadow-glow-cyan bg-accent-cyan/[0.02]'
            : 'border-overlay/5 hover:bg-bg-surface/50 hover:border-overlay/10'
@@ -2512,7 +2554,15 @@ index eba518fc0..901a6970a 100644
 -        ) : (
 -          <Package className="w-4 h-4 text-text-muted" />
 -        )}
-+      <div className="col-span-2 flex items-center gap-3 md:col-span-1">
+-      </div>
+-
+-      {/* Name + Publisher */}
+-      <div className="flex-1 min-w-0">
+-        <p className="text-sm font-semibold text-text-primary truncate">{app.displayName}</p>
+-        {app.publisher && (
+-          <p className="text-xs text-text-muted truncate">{app.publisher}</p>
+-        )}
++      <div className="flex items-center gap-3">
 +        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-overlay/5 bg-bg-surface">
 +          {largeIcon?.value && !iconError ? (
 +            <img
@@ -2527,41 +2577,23 @@ index eba518fc0..901a6970a 100644
 +        </div>
 +        <div className="min-w-0 [overflow-wrap:anywhere]">
 +          <h3 className="text-sm font-semibold text-text-primary">
-+            <InventoryWorkspaceLink href={appWorkspaceUrl(app.id)} className="hover:text-accent-cyan hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan">
++            <InventoryWorkspaceLink href={appWorkspaceUrl(app.id)} className="after:absolute after:inset-0 hover:text-accent-cyan hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan">
 +              {app.displayName}
 +            </InventoryWorkspaceLink>
 +          </h3>
 +          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
 +            {app.publisher && <span>{app.publisher}</span>}
++            {app.displayVersion && <span className="tabular-nums">v{app.displayVersion}</span>}
 +            <PreviousCopyTag appId={app.id} />
 +          </div>
-+          {issue && (
-+            <p className="mt-1 flex items-start gap-1 text-xs font-medium text-amber-700 dark:text-amber-300">
-+              <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />
-+              {issue}
-+            </p>
-+          )}
 +        </div>
        </div>
- 
--      {/* Name + Publisher */}
--      <div className="flex-1 min-w-0">
--        <p className="text-sm font-semibold text-text-primary truncate">{app.displayName}</p>
--        {app.publisher && (
--          <p className="text-xs text-text-muted truncate">{app.publisher}</p>
--        )}
--      </div>
 -
 -      {/* Version */}
 -      {app.displayVersion ? (
 -        <span className="text-xs bg-overlay/5 text-text-muted px-1.5 py-0.5 rounded flex-shrink-0">
 -          v{app.displayVersion}
-+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums text-text-secondary md:contents">
-+        <span className="[overflow-wrap:anywhere]">{app.displayVersion ? `v${app.displayVersion}` : '--'}</span>
-+        <span className="md:text-right">{formatSize(app.size)}</span>
-+        <span className="md:text-right">
-+          <span className="md:sr-only">Modified </span>{formatDate(app.lastModifiedDateTime)}
-         </span>
+-        </span>
 -      ) : (
 -        <span className="text-xs text-text-muted flex-shrink-0">--</span>
 -      )}
@@ -2579,15 +2611,12 @@ index eba518fc0..901a6970a 100644
 -      {/* Chevron */}
 -      <ChevronRight className="w-4 h-4 text-text-muted opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0" />
 -    </motion.div>
-+      </div>
-+      <button
-+        type="button"
-+        onClick={onClick}
-+        aria-label={issue ? `Review ${app.displayName}` : `View details for ${app.displayName}`}
-+        className="rounded-lg border border-overlay/15 px-2 py-2 text-sm text-text-secondary hover:bg-overlay/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan md:py-1.5"
-+      >
-+        {issue ? 'Review' : 'Details'}
-+      </button>
++      {(issue || unassigned) && <div className="space-y-1 pl-11 text-xs text-text-secondary md:pl-0 md:text-right">
++        {issue && <p className="flex items-start gap-1 font-medium text-amber-700 dark:text-amber-300 md:justify-end">
++          <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />{issue}
++        </p>}
++        {unassigned && <p>No install assignments</p>}
++      </div>}
 +    </article>
    );
  });
@@ -2710,10 +2739,10 @@ index 000000000..2bc0e23be
 +});
 diff --git a/components/inventory/inventory-app-link.test.ts b/components/inventory/inventory-app-link.test.ts
 new file mode 100644
-index 000000000..a4fecc397
+index 000000000..ccbbb8251
 --- /dev/null
 +++ b/components/inventory/inventory-app-link.test.ts
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,136 @@
 +// @vitest-environment happy-dom
 +import { act, createElement, type ReactNode } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -2723,6 +2752,11 @@ index 000000000..a4fecc397
 +const state = vi.hoisted(() => ({ search: '', replace: vi.fn(), push: vi.fn() }));
 +vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ user: { tenantId: 'primary' } }) }));
 +vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: false }) }));
++vi.mock('@/hooks/useAppInsights', () => ({ useAppInsights: () => ({ data: { alerts: [
++  { appId: 'LISTED', exists: true, assignments: [], revision: 2, reviewedRevision: 1 },
++  { appId: 'other', exists: true, assignments: [{ installs: true }] },
++  { appId: 'gone', exists: false, assignments: [] },
++] } }) }));
 +vi.mock('@/hooks/useHrmHome', () => ({ useHrmHome: () => ({ data: {
 +  unavailable: ['previous versions'],
 +  installFailures: [{ intuneAppId: 'LISTED', failed: 3 }, { intuneAppId: 'gone', failed: 2 }],
@@ -2755,9 +2789,9 @@ index 000000000..a4fecc397
 +    createElement('button', { 'data-card': app.id, onClick }),
 +  InventoryAppDetails: ({ appId, onClose }: { appId: string | null; onClose: () => void }) =>
 +    createElement('div', { 'data-details': appId ?? '' }, createElement('button', { 'data-close': '', onClick: onClose })),
-+  InventoryFilters: () => null,
-+  InventoryListRow: ({ app, issue, onClick }: { app: { id: string }; issue: string; onClick: () => void }) =>
-+    createElement('button', { 'data-card': app.id, onClick }, issue),
++  InventoryFilters: ({ children }: { children: ReactNode }) => children,
++  InventoryListRow: ({ app, issue }: { app: { id: string }; issue: string }) =>
++    createElement('div', { 'data-card': app.id }, issue),
 +  InventoryPagination: () => null, InventoryListHeader: () => null,
 +}));
 +
@@ -2832,11 +2866,15 @@ index 000000000..a4fecc397
 +    expect(state.replace).toHaveBeenCalledWith('/dashboard/inventory?q=keep', { scroll: false });
 +  });
 +
-+  it('leaves the address alone when there was no link', async () => {
++  it('filters checked copies without install assignments even during group review, preserving failures', async () => {
 +    await render('');
-+    await click('[data-card="listed"]');
-+    expect(openApp()).toBe('listed');
-+    await click('[data-close]');
++    const filter = container.querySelector('select')!;
++    expect(filter.textContent).toContain('No install assignments (1)');
++    filter.value = 'unassigned';
++    await act(async () => { filter.dispatchEvent(new Event('change', { bubbles: true })); });
++    expect(container.querySelector('[data-card="listed"]')?.textContent).toBe('3 failed installs');
++    expect(container.querySelector('[data-card="other"]')).toBeNull();
++    expect(location.search).toContain('attention=unassigned');
 +    expect(openApp()).toBe('');
 +    expect(state.replace).not.toHaveBeenCalled();
 +  });
@@ -2909,7 +2947,7 @@ index 8725407f0..2a6326dcb 100644
    useEffect(() => {
 diff --git a/hooks/useAppInsights.ts b/hooks/useAppInsights.ts
 new file mode 100644
-index 000000000..afc4388f4
+index 000000000..3ef77b8c6
 --- /dev/null
 +++ b/hooks/useAppInsights.ts
 @@ -0,0 +1,32 @@
@@ -2918,7 +2956,7 @@ index 000000000..afc4388f4
 +import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 +import type { AppInsights, AppSnapshot } from '@/lib/hrm/app-insights';
 +
-+export function useAppInsights(appId?: string) {
++export function useAppInsights(appId?: string, enabled = true) {
 +  const { getAccessToken, isAuthenticated, account } = useMicrosoftAuth();
 +  const client = useQueryClient();
 +  const scope = [account?.tenantId, account?.localAccountId];
@@ -2936,7 +2974,7 @@ index 000000000..afc4388f4
 +    return data;
 +  };
 +  const query = useQuery<AppInsights & { alerts?: AppSnapshot[] }>({
-+    queryKey: [...key, appId ?? 'fleet'], queryFn: () => request(), enabled: isAuthenticated,
++    queryKey: [...key, appId ?? 'fleet'], queryFn: () => request(), enabled: enabled && isAuthenticated,
 +    staleTime: 30000,
 +  });
 +  const action = useMutation({
@@ -4978,7 +5016,7 @@ index 7dd46a659..3147ac76c 100644
      const job = await create();
      expect((await call()).status).toBe(200);
 diff --git a/app/api/intune/apps/[id]/settings/route.ts b/app/api/intune/apps/[id]/settings/route.ts
-index 30c19873e..32a29f291 100644
+index 30c19873e..dc65e9346 100644
 --- a/app/api/intune/apps/[id]/settings/route.ts
 +++ b/app/api/intune/apps/[id]/settings/route.ts
 @@ -1,3 +1,4 @@
@@ -5009,7 +5047,7 @@ index 30c19873e..32a29f291 100644
 +      const { sqlitePilotRollouts, sqliteRetirements } = await import('@/lib/db/sqlite');
 +      if ([intuneAppId].some((id) => sqlitePilotRollouts.holdsApp(tenantId,id))) return NextResponse.json({ error: 'This app is part of an active pilot. Review it in App updates first.' },{ status: 409 });
 +      // HRM patch 0038: Save to Intune would undo the Uninstall groups of an app being retired.
-+      if (sqliteRetirements.holdsApp(tenantId, intuneAppId)) return NextResponse.json({ error: 'This app is being retired. Cancel retiring it in Inventory first.' },{ status: 409 });
++      if (sqliteRetirements.holdsApp(tenantId, intuneAppId)) return NextResponse.json({ error: 'This app is being retired. Cancel retiring it in Apps first.' },{ status: 409 });
 +    }
 +
      // Verify the app still exists in Intune
@@ -5132,22 +5170,28 @@ index 2c3370e23..bee5fc450 100644
 +  return `${prefix}: ${reason}`;
  }
 diff --git a/components/inventory/InventoryFilters.tsx b/components/inventory/InventoryFilters.tsx
-index c0d1725cd..60f8ea2be 100644
+index c0d1725cd..5b22f80f9 100644
 --- a/components/inventory/InventoryFilters.tsx
 +++ b/components/inventory/InventoryFilters.tsx
-@@ -1,10 +1,8 @@
+@@ -1,14 +1,14 @@
  'use client';
  
 -import { useState, useEffect, useRef } from 'react';
 -import { Search, SortAsc, SortDesc, LayoutGrid, List } from 'lucide-react';
-+import { Search, ArrowUp, ArrowDown, LayoutGrid, List } from 'lucide-react';
++import { useState, type ReactNode } from 'react';
++import { Search, ArrowUp, ArrowDown, LayoutGrid, List, SlidersHorizontal } from 'lucide-react';
  import { Button } from '@/components/ui/button';
  import { Input } from '@/components/ui/input';
 -import { useDebounce } from '@/hooks/use-debounce';
  import { PublisherFilter } from './PublisherFilter';
  import { cn } from '@/lib/utils';
  
-@@ -24,15 +22,11 @@ interface InventoryFiltersProps {
+ interface InventoryFiltersProps {
++  children: ReactNode;
+   search: string;
+   onSearchChange: (value: string) => void;
+   sortBy: 'name' | 'publisher' | 'created' | 'modified';
+@@ -24,16 +24,13 @@ interface InventoryFiltersProps {
    onPublisherChange: (publisher: string | null) => void;
  }
  
@@ -5164,9 +5208,11 @@ index c0d1725cd..60f8ea2be 100644
 -const SEARCH_DEBOUNCE_MS = 300;
 -
  export function InventoryFilters({
++  children,
    search,
    onSearchChange,
-@@ -48,138 +42,71 @@ export function InventoryFilters({
+   sortBy,
+@@ -48,138 +45,73 @@ export function InventoryFilters({
    selectedPublisher,
    onPublisherChange,
  }: InventoryFiltersProps) {
@@ -5211,6 +5257,7 @@ index c0d1725cd..60f8ea2be 100644
 -    return () => document.removeEventListener('keydown', handleKeyDown);
 -  }, []);
 -
++  const [expanded, setExpanded] = useState(false);
    return (
 -    <div className="glass-light rounded-xl p-4 border border-overlay/5">
 -      <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
@@ -5237,24 +5284,25 @@ index c0d1725cd..60f8ea2be 100644
 +        <Search aria-hidden="true" className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-muted" />
 +        <Input
 +          type="search"
-+          aria-label="Search inventory"
++          aria-label="Search apps"
 +          placeholder="Search apps"
 +          value={search}
 +          onChange={(event) => onSearchChange(event.target.value)}
 +          className="pl-9 bg-bg-elevated border-overlay/10 text-text-primary placeholder:text-text-muted"
 +        />
 +      </div>
-+      <PublisherFilter
-+        publishers={publishers}
-+        selectedPublisher={selectedPublisher}
-+        onPublisherChange={onPublisherChange}
-+      />
++      {children}
++      <Button variant="ghost" aria-expanded={expanded} aria-controls="app-view-options" onClick={() => setExpanded(!expanded)}>
++        <SlidersHorizontal aria-hidden="true" className="size-4" />View options
++      </Button>
++      {!expanded && selectedPublisher && <span className="break-all text-sm text-text-secondary">{selectedPublisher}</span>}
 +      {(search || selectedPublisher) && (
 +        <span role="status" className="text-xs tabular-nums text-text-secondary">
 +          {filteredCount} of {totalCount} apps
 +        </span>
 +      )}
-+      <div className="flex flex-wrap items-center justify-between gap-2 grow sm:grow-0">
++      <div id="app-view-options" className={cn('basis-full flex-wrap items-center gap-3 border-t border-overlay/10 pt-2', expanded ? 'flex' : 'hidden')}>
++        <PublisherFilter publishers={publishers} selectedPublisher={selectedPublisher} onPublisherChange={onPublisherChange} />
 +        <div className="flex items-center gap-1">
 +          <select
 +            aria-label="Sort by"
@@ -5497,13 +5545,13 @@ index a7000e0bb..9ea746208 100644
    );
  }
 diff --git a/components/inventory/InventoryListHeader.tsx b/components/inventory/InventoryListHeader.tsx
-index e8dbde387..6fb475bd2 100644
+index e8dbde387..b088a946c 100644
 --- a/components/inventory/InventoryListHeader.tsx
 +++ b/components/inventory/InventoryListHeader.tsx
-@@ -1,35 +1,14 @@
+@@ -1,35 +1,12 @@
  'use client';
 
-+export const inventoryColumns = 'md:grid-cols-[minmax(0,1fr)_7rem_5rem_6rem_4.5rem] items-center gap-x-3 px-3';
++export const inventoryColumns = 'md:grid-cols-[minmax(0,1fr)_40%] items-center gap-x-3 px-3';
 +
  export function InventoryListHeader() {
    return (
@@ -5536,15 +5584,13 @@ index e8dbde387..6fb475bd2 100644
 -      {/* Chevron spacer */}
 -      <div className="w-4 flex-shrink-0" />
 +    <div className={`${inventoryColumns} hidden md:grid border border-transparent py-1 text-xs font-medium text-text-secondary`}>
-+      <span className="pl-11">App</span>
-+      <span>Version</span>
-+      <span className="text-right">Size</span>
-+      <span className="text-right">Modified</span>
++      <span className="pl-11">App and version in Intune</span>
++      <span className="text-right">Status</span>
      </div>
    );
  }
 diff --git a/components/inventory/InventoryPagination.tsx b/components/inventory/InventoryPagination.tsx
-index ff4b99f87..182de1e6b 100644
+index ff4b99f87..a9697ea5f 100644
 --- a/components/inventory/InventoryPagination.tsx
 +++ b/components/inventory/InventoryPagination.tsx
 @@ -29,22 +29,22 @@ export function InventoryPagination({
@@ -5553,7 +5599,7 @@ index ff4b99f87..182de1e6b 100644
    return (
 -    <div className="glass-light rounded-xl p-3 border border-overlay/5 flex items-center justify-between">
 -      <span className="text-sm text-text-muted">
-+    <nav aria-label="Inventory pages" className="flex flex-wrap items-center justify-center gap-2 py-2 text-sm tabular-nums text-text-secondary sm:justify-between">
++    <nav aria-label="Apps pages" className="flex flex-wrap items-center justify-center gap-2 py-2 text-sm tabular-nums text-text-secondary sm:justify-between">
 +      <span className="w-full text-center sm:w-auto">
          Showing {startIndex + 1}-{endIndex} of {totalItems}
        </span>
@@ -5621,10 +5667,10 @@ index 000000000..52d34c0cd
 +}
 diff --git a/components/inventory/inventory-result.test.ts b/components/inventory/inventory-result.test.ts
 new file mode 100644
-index 000000000..6014aa8bf
+index 000000000..04aa57535
 --- /dev/null
 +++ b/components/inventory/inventory-result.test.ts
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,42 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot } from 'react-dom/client';
@@ -5642,13 +5688,12 @@ index 000000000..6014aa8bf
 +};
 +
 +for (const [name, Result] of Object.entries({ InventoryAppCard, InventoryListRow })) {
-+  it(`${name} keeps workspace navigation separate from Review and Details`, async () => {
++  it(`${name} opens the exact workspace without a competing action`, async () => {
 +    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 +    const container = document.createElement('div');
 +    const root = createRoot(container);
-+    const onClick = vi.fn();
 +    const render = (issue?: string) => act(async () => {
-+      root.render(createElement(Result, { app, issue, onClick }));
++      root.render(createElement(Result, { app, issue, unassigned: true }));
 +    });
 +    try {
 +      await render('Missing assignment');
@@ -5656,15 +5701,12 @@ index 000000000..6014aa8bf
 +      expect(container.textContent).toContain('Previous copy');
 +      expect(container.querySelector('a')?.textContent).toBe(app.displayName);
 +      expect(container.querySelector('a')?.pathname).toBe('/dashboard/inventory/fixture');
-+      expect(container.querySelector('button')?.textContent).toBe('Review');
-+      container.querySelector('button')!.click();
-+      expect(onClick).toHaveBeenCalledOnce();
++      expect(container.textContent).toContain('No install assignments');
++      expect(container.querySelector('button')).toBeNull();
 +
 +      await render();
 +      expect(container.textContent).not.toContain('Missing assignment');
-+      expect(container.querySelector('button')?.textContent).toBe('Details');
-+      container.querySelector('button')!.click();
-+      expect(onClick).toHaveBeenCalledTimes(2);
++      expect(container.querySelector('button')).toBeNull();
 +    } finally {
 +      await act(async () => root.unmount());
 +      vi.unstubAllGlobals();
@@ -5673,14 +5715,16 @@ index 000000000..6014aa8bf
 +}
 diff --git a/lib/hrm/inventory-attention.ts b/lib/hrm/inventory-attention.ts
 new file mode 100644
-index 000000000..d4293af41
+index 000000000..005b676bd
 --- /dev/null
 +++ b/lib/hrm/inventory-attention.ts
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,36 @@
 +import type { HrmHomeData } from '@/hooks/useHrmHome';
++import type { AppSnapshot } from './app-insights';
 +
 +export const inventoryFilters = {
 +  failed: 'Failed installs',
++  unassigned: 'No install assignments',
 +  unreached: 'No computers reached',
 +  rollback: 'Rollback unavailable',
 +  kept: 'Kept copies',
@@ -5689,10 +5733,15 @@ index 000000000..d4293af41
 +export const issueKeys = Object.keys(inventoryFilters) as InventoryIssue[];
 +
 +// Use the same checks as Home. Multiple kept copies can lead to one current app.
-+export function inventoryAttention(home?: HrmHomeData) {
++export function inventoryAttention(home?: HrmHomeData, alerts?: AppSnapshot[]) {
 +  const issues: Record<InventoryIssue, Map<string, string>> = {
-+    failed: new Map(), unreached: new Map(), rollback: new Map(), kept: new Map(),
++    failed: new Map(), unreached: new Map(), rollback: new Map(), kept: new Map(), unassigned: new Map(),
 +  };
++  for (const copy of alerts ?? []) {
++    if (copy.exists && !copy.assignments.some(a => a.installs)) {
++      issues.unassigned.set(copy.appId.toLowerCase(), inventoryFilters.unassigned);
++    }
++  }
 +  for (const item of home?.installFailures ?? []) {
 +    issues.failed.set(item.intuneAppId.toLowerCase(), `${item.failed} failed install${item.failed === 1 ? '' : 's'}`);
 +  }
@@ -5700,7 +5749,7 @@ index 000000000..d4293af41
 +  for (const item of home?.rollbackGaps ?? []) issues.rollback.set(item.intuneAppId.toLowerCase(), inventoryFilters.rollback);
 +  for (const item of home?.oldCopiesKept ?? []) issues.kept.set(item.newestAppId.toLowerCase(), 'Previous copy kept');
 +  const unavailable = home?.unavailable ?? [];
-+  const missing = issueKeys.filter(key => !home || unavailable.includes('retirements') || (
++  const missing = issueKeys.filter(key => key === 'unassigned' ? !alerts : !home || unavailable.includes('retirements') || (
 +    key === 'kept' ? unavailable.includes('old copies') : key === 'rollback' ? unavailable.includes('previous versions') :
 +    unavailable.includes('install results') || (key === 'unreached' && unavailable.includes('deployment history'))
 +  ));
@@ -5719,3 +5768,20 @@ index 6bfae43a7..d1cc11945 100644
    };
    settings: {
      '@odata.type': string;
+diff --git a/app/(app)/dashboard/inventory/error.tsx b/app/(app)/dashboard/inventory/error.tsx
+index ffcfb0eb8..732a19a2a 100644
+--- a/app/(app)/dashboard/inventory/error.tsx
++++ b/app/(app)/dashboard/inventory/error.tsx
+@@ -15,10 +15,10 @@ export default function InventoryError({
+     <DashboardRouteError
+       error={error}
+       reset={reset}
+-      title={<T>Inventory</T>}
++      title={<T>Apps</T>}
+       description={<T>Win32 applications deployed in your Intune tenant</T>}
+       icon={Server}
+-      logLabel="Inventory"
++      logLabel="Apps"
+     />
+   );
+ }

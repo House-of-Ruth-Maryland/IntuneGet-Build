@@ -1157,7 +1157,7 @@ index 000000000..5a610c24f
 +});
 diff --git a/app/api/hrm/duplicates/route.ts b/app/api/hrm/duplicates/route.ts
 new file mode 100644
-index 000000000..70887f0ad
+index 000000000..0b44c6fce
 --- /dev/null
 +++ b/app/api/hrm/duplicates/route.ts
 @@ -0,0 +1,105 @@
@@ -1193,7 +1193,7 @@ index 000000000..70887f0ad
 +    const { sqlitePilotRollouts, sqliteRetirements } = await import('@/lib/db/sqlite');
 +    if ([keepId, typeof body?.id === 'string' ? body.id : '', ...(Array.isArray(body?.otherIds) ? body.otherIds.filter((v): v is string => typeof v === 'string') : [])].some((id) => sqlitePilotRollouts.holdsApp(user.tenantId,id))) return NextResponse.json({ error: 'This app is part of an active pilot. Review it in App updates first.' },{ status: 409 });
 +    // HRM patch 0038: copies of an app being retired keep their Uninstall groups until it is cancelled or deleted.
-+    if ([keepId, typeof body?.id === 'string' ? body.id : '', ...(Array.isArray(body?.otherIds) ? body.otherIds.filter((v): v is string => typeof v === 'string') : [])].some((id) => sqliteRetirements.holdsApp(user.tenantId,id))) return NextResponse.json({ error: 'This app is being retired. Finish or cancel that in its Inventory details first.' },{ status: 409 });
++    if ([keepId, typeof body?.id === 'string' ? body.id : '', ...(Array.isArray(body?.otherIds) ? body.otherIds.filter((v): v is string => typeof v === 'string') : [])].some((id) => sqliteRetirements.holdsApp(user.tenantId,id))) return NextResponse.json({ error: 'This app is being retired. Finish or cancel that in its Apps details first.' },{ status: 409 });
 +  }
 +
 +  const token = await getServicePrincipalToken(user.tenantId);
@@ -3164,7 +3164,7 @@ index cfc35553c..4a0da91f6 100644
    });
  });
 diff --git a/components/CartItemConfig.tsx b/components/CartItemConfig.tsx
-index 68bc640bf..207e55c4c 100644
+index 68bc640bf..dd51930d1 100644
 --- a/components/CartItemConfig.tsx
 +++ b/components/CartItemConfig.tsx
 @@ -1,6 +1,15 @@
@@ -3340,7 +3340,7 @@ index 68bc640bf..207e55c4c 100644
 +              <div className="rounded-xl border border-status-error/30 bg-status-error/5 p-4 text-sm text-text-secondary space-y-1">
 +                <p className="font-medium text-text-primary">This only removes the app</p>
 +                <p>Deploying adds it to Intune as &quot;{item.displayName}&quot; with Uninstall groups. Computers in those groups that have the program named exactly &quot;{item.hrmRemoval?.discoveredName}&quot; uninstall it. It never installs anything.</p>
-+                <p>Afterwards, Inventory shows how many computers still have it. When none are left, press Delete from Intune there.</p>
++                <p>Afterwards, Apps shows how many computers still have it. When none are left, press Delete from Intune there.</p>
 +              </div>
 +            )}
 +            {isEditableWin32 && !removal && (
@@ -7188,7 +7188,7 @@ index 7a6edf5c0..63687585a 100644
      expect(button('Deploy to Intune').disabled).toBe(true);
      expect(button('Review current version')).toBeDefined();
 diff --git a/components/UploadCart.tsx b/components/UploadCart.tsx
-index 5078f56a0..2568a8047 100644
+index 5078f56a0..07712659f 100644
 --- a/components/UploadCart.tsx
 +++ b/components/UploadCart.tsx
 @@ -1,10 +1,13 @@
@@ -7532,7 +7532,7 @@ index 5078f56a0..2568a8047 100644
 -                              {tenantDeployedBy.get(item.wingetId)
 -                                ? `Deployed by ${tenantDeployedBy.get(item.wingetId)}. Deploying again is skipped unless you deploy as a new app.`
 -                                : 'Deploying again is skipped unless you deploy as a new app.'}
-+                              Ordinary queueing stops until previous deployment history or an uncertain upload outcome is acknowledged. Review Inventory or Deployments first; history does not confirm a copy still exists or installed on computers. Add a second copy anyway acknowledges history or review of an uncertain outcome for this item in this tenant. Review again after changing tenant or package; it never bypasses a queued or running deployment.
++                              Ordinary queueing stops until previous deployment history or an uncertain upload outcome is acknowledged. Review Apps or Deployments first; history does not confirm a copy still exists or installed on computers. Add a second copy anyway acknowledges history or review of an uncertain outcome for this item in this tenant. Review again after changing tenant or package; it never bypasses a queued or running deployment.
                              </p>
                              <button
 -                              onClick={() => updateItem(item.id, { forceCreate: true })}
@@ -7951,7 +7951,7 @@ index 000000000..9d7a1fb9b
 +});
 diff --git a/components/hrm/DuplicatesPanel.tsx b/components/hrm/DuplicatesPanel.tsx
 new file mode 100644
-index 000000000..b7ac206c2
+index 000000000..2ad90bb8b
 --- /dev/null
 +++ b/components/hrm/DuplicatesPanel.tsx
 @@ -0,0 +1,184 @@
@@ -8054,11 +8054,11 @@ index 000000000..b7ac206c2
 +  };
 +
 +  return (
-+    <section aria-labelledby="duplicates-title" className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-5">
-+      <h2 id="duplicates-title" className="flex items-center gap-2 text-sm font-semibold text-text-primary">
-+        <Copy className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
++    <details className="text-sm text-text-secondary">
++      <summary className="cursor-pointer py-1 font-medium text-text-primary">
++        <Copy className="mr-2 inline h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
 +        {groups.length === 1 ? '1 app has more than one copy in Intune' : `${groups.length} apps have more than one copy in Intune`}
-+      </h2>
++      </summary>
 +      <p className="mt-1 text-sm text-text-secondary">
 +        Keep one copy: every group moves onto it and the others are left with none, so nothing installs twice. Nothing is uninstalled from computers.
 +      </p>
@@ -8136,7 +8136,7 @@ index 000000000..b7ac206c2
 +          )}
 +        </AlertDialogContent>
 +      </AlertDialog>
-+    </section>
++    </details>
 +  );
 +}
 diff --git a/components/hrm/ReplacementDeadlineReview.tsx b/components/hrm/ReplacementDeadlineReview.tsx
@@ -8665,7 +8665,7 @@ index 000000000..edc84bf3a
 +});
 diff --git a/lib/hrm/deploy-review.ts b/lib/hrm/deploy-review.ts
 new file mode 100644
-index 000000000..e44aaffd0
+index 000000000..3932f31c9
 --- /dev/null
 +++ b/lib/hrm/deploy-review.ts
 @@ -0,0 +1,102 @@
@@ -8727,7 +8727,7 @@ index 000000000..e44aaffd0
 +      id: item.id, title: item.displayName,
 +      action: `Adds it to Intune only to uninstall "${removal.discoveredName}"`,
 +      groups: describeAssignments(assignments),
-+      install: `Computers in these groups uninstall "${removal.discoveredName}". Nothing is installed. Inventory shows how many still have it.`,
++      install: `Computers in these groups uninstall "${removal.discoveredName}". Nothing is installed. Apps shows how many still have it.`,
 +      updates: 'Updates: Ignore',
 +      warnings: removalGroupProblems(assignments),
 +    };
@@ -8753,7 +8753,7 @@ index 000000000..e44aaffd0
 +    action = `Replaces ${targets.join(', ')} in Intune`;
 +  } else if (item.forceCreate) {
 +    action = 'Adds another copy to Intune';
-+    warnings.push('Intune will have two copies of this app. Later, press Keep this copy in Inventory to pick one.');
++    warnings.push('Intune will have two copies of this app. Later, press Keep this copy in Apps to pick one.');
 +  } else action = 'Adds it to Intune';
 +
 +  const row: ReviewRow = { id: item.id, title: `${item.displayName}${version}`, action, groups: takesCurrentGroups ? 'The groups the current copy has in Intune' : describeAssignments(assignments), warnings };
