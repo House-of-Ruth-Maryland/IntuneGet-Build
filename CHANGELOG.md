@@ -2,9 +2,68 @@
 
 ## Unreleased
 
+- Update the app's locked cross-spawn dependency from 7.0.6 to 7.1.2 for the production dependency check.
+- Open Deployments shows the tenant list when any update start is unconfirmed or the
+  batch is too large for a link. Confirmed batches still open their exact jobs.
+- Reports and CSV include more than 5,000 matching jobs. Above 100,000, they stop
+  instead of returning partial results. Choose a shorter period to try again.
+  Pending includes validation waits and upstream blocks. Reports list cancellations
+  and skipped duplicates separately. Only successes and failures determine the rate.
+- Reports and CSV exports count deployment starts on the same Maryland calendar dates,
+  including today through now. Charts show the selected dates and keep the success rate
+  readable in light mode. The disabled MSP reports use the same date boundaries.
+- Publishing windows show the next opening after long or consecutive blackouts.
+  Blackout cleanup uses calendar dates, and future version sync events cannot clear failures.
+- Deployment review names both copies, shows assignment filters and distinguishes moving
+  groups from replacing them. Custom replacements keep the original app identity.
+  Discovered apps opens the Deployment list for review, which keeps keyboard focus inside.
+- Pilots require confirmation of both versions and the group. A changed installer requires
+  another review. Closed publishing windows block pilot starts and wider approvals.
+- Reports counts failed validation. Links open the requested deployments even beyond the
+  first page. Inventory flags differences between live and saved assignments, and update
+  history distinguishes uploads from installations.
+- Sign-in preserves dashboard filters. Failed permission checks keep the last successful
+  result and offer a retry. All guides returns to the complete Help list.
+- Reports now holds the tenant-wide breakdown by user. Deployments keeps failure reasons
+  visible and groups technical information under Details. Review groups opens the source
+  app when IntuneGet can identify it. Uploaded to Intune distinguishes publication from installation.
+- Edit groups separates the group list from the final review. Install dates keeps the
+  selected group and save actions visible and asks before closing or refreshing a draft.
+  Detailed install results no longer repeat the main counts and actions.
+- The app workspace shows install results first and expands failed deployment attempts.
+  Current release and Future updates sit side by side on wide screens. Exclusions and
+  uninstall assignments no longer imply an upcoming installation.
+- Inventory opens in a compact list with install warnings. Home alerts for several apps
+  open the matching results. Search includes versions, and returning from an app workspace
+  restores the filters and finds the app again. Incomplete checks show a retry option.
+- App updates lets administrators select individual apps or review all eligible matches. Rows
+  link to active deployments, failures and schedule holds. Publisher checks warn about tenant-wide
+  automatic updates. Unconfirmed starts direct administrators to Deployments before retrying.
+- Update history searches all pages by app name or package ID, filters by outcome and links to jobs.
+  Automatic updates shows the next opening when known. Both editors confirm before discarding
+  drafts, and the schedule separates immediate pauses and blackouts from changes that need saving.
+- The publishing editor shows days and hours only for restricted windows, flags invalid schedules
+  and keeps Save schedule visible. The installation editor shows the effective rule beside Save,
+  hides inherited controls and groups app exceptions and employee previews under expandable headings.
+- Automatic updates now shows the publishing window and shared installation policy in two rows.
+  The header shows whether publishing is open, waiting, paused or blocked by a blackout. Select
+  the enabled app count to review individual policies, including apps turned off after failures.
+- App updates defaults to a compact list with version changes, assignments and failures. Switch
+  to Grid view for detailed counts. The browser remembers this choice for App updates only.
+- App updates shows ten apps at a time and loads history when opened. Review updates includes
+  every eligible search match, explains exclusions and asks for a new review if the selection
+  changes. Start updates links confirmed jobs to Deployments. Opening an empty list no longer
+  runs a publisher check that could start automatic updates. Scheduled checks still run.
+
+- Home lists failures and inactive deployments before routine updates. Missing checks have a retry
+  action instead of an all-clear. Home and IT dashboard alerts open matching tenant deployments
+  before pagination. Failures include validation failures from the last seven days. Inactivity means
+  over 75 minutes since the last update while queued, packaging or uploading. Help and MCP count
+  definitions follow the same rules.
+
 - UI/UX redesign across App updates, Review update, Inventory, App workspace, navigation, and dark mode:
-  - Single-app Review update now opens as a right-hand slide-over sheet (matching Edit groups and Install dates) with app header metadata (icon, version jump, Major/Minor/Patch badge, publisher and release notes link when available), three structured sections (Who gets it with group pills and cached fleet install counts, When it installs with human-readable dates, How it installs with Install prompts, Restart, Settings source and compact links to Test with a pilot group and Open app workspace), inline Edit groups and Edit dates buttons that auto-refresh the review on save, and a soft gate for unassigned apps (amber warning, Assign groups button, and explicit checkbox to enable Upload unassigned version). Bulk Update all remains a centered modal with padded body, unassigned callout/confirmation, and white-on-purple button contrast.
-  - App updates replaces the cramped bottom Automatic updates flex strip with a responsive 2-column card grid for Publishing window and How automatic updates install, surfaces cached device install counts and an amber No groups assigned warning with a quick Edit groups action on UpdateCard, and fixes primary button contrast (white text on purple).
+  - Single-app Review update now opens as a right-hand slide-over sheet (matching Edit groups and Install dates) with app header metadata (icon, version jump, Major/Minor/Patch badge, publisher and release notes link when available), three structured sections (Who gets it with group pills and cached fleet install counts, When it installs with human-readable dates, How it installs with Install prompts, Restart, Settings source and compact links to Test with a pilot group and Open app workspace), inline Edit groups and Edit dates buttons that auto-refresh the review on save, and a soft gate for unassigned apps (amber warning, Assign groups button, and explicit checkbox to enable Upload unassigned version). Bulk review remains a centered modal with padded body, unassigned callout/confirmation, and white-on-purple button contrast.
+  - App updates shows cached device install counts and an amber No groups assigned warning with a quick Edit groups action on UpdateCard, and fixes primary button contrast (white text on purple).
   - App workspace (`/dashboard/inventory/:id`) renders live per-group Install dates directly under Current release instead of prompting to open Install dates, removes duplicate version text and the redundant What employees see box (merging into Install behavior with `<Term>` tooltips), hides the empty Pilot status card when no pilot is active, embeds UpdatePolicySelector directly in Future updates, shortens dense explanatory prose, and removes disclaimers mentioning disabled features; Inventory Details adds Edit groups directly beside Groups; StartPilot dialog gets padded body and DialogFooter; DeploymentStatusIndicator reads tenant-scoped stats.
   - Dark mode adds legible overrides for gradient headings, sets `--primary` (`273 39% 47%`) with white `--primary-foreground` for WCAG AA contrast, strengthens SidebarNavItem and SectionNavigation active highlights, unifies collapsed/expanded Settings active state in SidebarUserSection, replaces hardcoded `border-black/*` and `text-bg-elevated` contrast issues across Dashboard, Reports, Settings, Deployments, and UploadCart, collapses Settings > General "Not set on this page" under a compact disclosure, and replaces remaining ShoppingCart icons with ListChecks.
   - Help updated by `help-writer`.

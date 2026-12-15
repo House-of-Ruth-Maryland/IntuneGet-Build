@@ -133,6 +133,9 @@ Home's "Needs attention" for the tenant. No parameters. Each list has at most 50
 ```
 
 - `failedJobsLast7Days` and `stuckJobs` are left out if the job counts couldn't be read.
+  The first includes `failed` and `qa_failed` deployments created in the past seven days.
+  `stuckJobs` counts queued, packaging or uploading deployments whose last update was more
+  than 75 minutes ago. Both counts exclude archived deployments.
 - Apps being retired are left out of `installFailures`, `unreached`, `rollbackGaps` and
   `oldCopiesKept`, as on Home.
 

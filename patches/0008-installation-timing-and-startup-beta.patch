@@ -911,10 +911,10 @@ index 65d4eb237..a270eb485 100644
        expect(query.get('status')).toBe('eq.deployed');
 diff --git a/components/hrm/AppTimingPanel.test.ts b/components/hrm/AppTimingPanel.test.ts
 new file mode 100644
-index 000000000..9560f16dd
+index 000000000..84b026d80
 --- /dev/null
 +++ b/components/hrm/AppTimingPanel.test.ts
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,125 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -934,6 +934,25 @@ index 000000000..9560f16dd
 +  await act(async () => button('Edit dates').click());
 +  return request;
 +}
++it('keeps the group and unsaved edits when a refresh is declined', async () => {
++  const request = await render();
++  const confirm = vi.fn(() => false);
++  vi.stubGlobal('confirm', confirm);
++  try {
++    expect(document.body.textContent).toContain(initial.label);
++    const grace = document.querySelector<HTMLInputElement>('[aria-label="Restart grace period"]')!;
++    await act(async () => grace.click());
++    await act(async () => button('Refresh dates').click());
++    expect(confirm).toHaveBeenCalledOnce();
++    expect(grace.checked).toBe(true);
++    expect(request).toHaveBeenCalledTimes(1);
++    confirm.mockReturnValue(true);
++    await act(async () => button('Refresh dates').click());
++    expect(request).toHaveBeenCalledTimes(2);
++    expect(button('Edit dates')).toBeDefined();
++  } finally { vi.unstubAllGlobals(); }
++});
++
 +it('loads live dates without browser timezone shifts and saves a changed grace period', async () => {
 +  const request = await render();
 +  expect(document.querySelector<HTMLInputElement>('[aria-label="Available from"]')!.value).toBe('2026-12-01T18:00');
@@ -1023,10 +1042,10 @@ index 000000000..9560f16dd
 +});
 diff --git a/components/hrm/AppTimingPanel.tsx b/components/hrm/AppTimingPanel.tsx
 new file mode 100644
-index 000000000..ec4612cd0
+index 000000000..675152d4c
 --- /dev/null
 +++ b/components/hrm/AppTimingPanel.tsx
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,200 @@
 +'use client';
 +import { useEffect, useRef, useState } from 'react';
 +import { useQueryClient } from '@tanstack/react-query';
@@ -1038,23 +1057,20 @@ index 000000000..ec4612cd0
 +import { Term, type IntuneTerm } from './Term';
 +import { TimingFields } from './TimingFields';
 +import { Button } from '@/components/ui/button';
-+import { timingInput, timingTimestamp, timingProblem, type TimingRow, type TimingEdit, type RestartTiming } from '@/lib/hrm/app-timing';
++import { timingInput, timingProblem, type TimingRow, type TimingEdit, type RestartTiming } from '@/lib/hrm/app-timing';
 +
 +export const INSTALL_DATES = 'Install dates';
++const discardDates = () => window.confirm('Discard unsaved install dates?');
 +
 +/** With `open` and `onOpenChange` it is only the panel, opened from an update card's More menu or Review update. */
 +export function AppTimingPanel({ appId, groupNames = {}, open, onOpenChange, onSaved }: { appId: string; groupNames?: Record<string, string>; open?: boolean; onOpenChange?: (open: boolean) => void; onSaved?: () => void }) {
-+  const controlled = open !== undefined;
-+  return <Dialog {...(controlled ? { open, onOpenChange } : {})}>{!controlled && <DialogTrigger asChild><Button size="sm" variant="outline">{INSTALL_DATES}</Button></DialogTrigger>}
-+    <DialogContent side="right" onOpenAutoFocus={e => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.focus(); }}><DialogHeader className="pr-12"><DialogTitle className="text-xl">{INSTALL_DATES}</DialogTitle><DialogDescription className="mt-1 text-[15px] leading-relaxed">When this version becomes available and when it must install, for one group at a time.</DialogDescription></DialogHeader>
-+    <div className="flex-1 min-h-0 overflow-y-auto p-6"><AppTimingContent appId={appId} groupNames={groupNames} onSaved={onSaved} /></div></DialogContent></Dialog>;
-+}
-+function AppTimingContent({ appId, groupNames, onSaved }: { appId: string; groupNames: Record<string, string>; onSaved?: () => void }) {
++  const [localOpen, setLocalOpen] = useState(false);
++  const [dirty, setDirty] = useState(false);
++  const [saving, setSaving] = useState(false);
 +  const { getAccessToken } = useMicrosoftAuth();
 +  const { isMspUser, selectedTenantId } = useMspOptional();
 +  const client = useQueryClient();
-+  // Changing app or tenant remounts the editor, dropping any draft from the previous copy.
-+  return <TimingEditor key={`${appId}:${selectedTenantId}`} appId={appId} groupNames={groupNames} request={async (body) => {
++  async function request(body?: Record<string, unknown>) {
 +    const token = await getAccessToken();
 +    if (!token) throw new Error('Sign in again.');
 +    const response = await fetch(body ? '/api/hrm/app-timing' : `/api/hrm/app-timing?appId=${encodeURIComponent(appId)}`, {
@@ -1071,7 +1087,23 @@ index 000000000..ec4612cd0
 +      onSaved?.();
 +    }
 +    return data;
-+  }} />;
++  }
++  return <Dialog open={open ?? localOpen} onOpenChange={next => {
++    if (!next && (saving || (dirty && !discardDates()))) return;
++    if (open === undefined) setLocalOpen(next);
++    else onOpenChange?.(next);
++  }}>
++    {open === undefined && <DialogTrigger asChild><Button size="sm" variant="outline">{INSTALL_DATES}</Button></DialogTrigger>}
++    <DialogContent side="right" hideCloseButton={saving} onOpenAutoFocus={e => { e.preventDefault(); (e.currentTarget as HTMLElement).focus(); }}>
++      <DialogHeader className="pr-12">
++        <DialogTitle>{INSTALL_DATES}</DialogTitle>
++        <DialogDescription>Set availability and deadlines for one group on this version.</DialogDescription>
++      </DialogHeader>
++      <div className="min-h-0 flex-1 overflow-y-auto scroll-pb-24 px-4 pt-4 sm:px-6 sm:pt-6">
++        <TimingEditor key={`${appId}:${selectedTenantId}`} appId={appId} groupNames={groupNames} request={request} onDirtyChange={setDirty} onSavingChange={setSaving} />
++      </div>
++    </DialogContent>
++  </Dialog>;
 +}
 +
 +/** Shows a stored clock time as written, never shifted into the browser's time zone. */
@@ -1095,11 +1127,12 @@ index 000000000..ec4612cd0
 +
 +const sectionHeading = 'text-base font-semibold text-text-primary';
 +const fieldLabel = 'block text-sm font-medium text-text-primary';
-+const hint = 'mt-1.5 text-sm leading-relaxed text-text-secondary';
 +const TERMS: Record<string, IntuneTerm> = { 'Available from': 'availableFrom', 'Must install by': 'mustInstallBy', 'Restart grace period': 'restartGrace' };
 +
-+export function TimingEditor({ appId, groupNames, request }: {
++export function TimingEditor({ appId, groupNames, request, onDirtyChange, onSavingChange }: {
 +  appId: string; groupNames: Record<string, string>;
++  onDirtyChange?: (dirty: boolean) => void;
++  onSavingChange?: (saving: boolean) => void;
 +  request: (body?: Record<string, unknown>) => Promise<{ rows?: TimingRow[]; success?: boolean }>;
 +}) {
 +  const [rows, setRows] = useState<TimingRow[] | null>(null);
@@ -1121,7 +1154,7 @@ index 000000000..ec4612cd0
 +      const data = await request(); const list = data.rows ?? [];
 +      setRows(list); choose(list.find(r => r.id === keep) ?? list[0]); setStale(false); setEditing(false);
 +    } catch (e) {
-+      if (keepSaved) { setSaved(false); setError('Saved to Intune, but the new dates could not be read back. Press Refresh dates.'); }
++      if (keepSaved) { setRows(null); setSaved(false); setError('Saved to Intune, but the new dates could not be read back. Press Refresh dates.'); }
 +      else setError(e instanceof Error ? e.message : 'Could not read install dates from Intune.');
 +      setStale(true);
 +    }
@@ -1132,27 +1165,31 @@ index 000000000..ec4612cd0
 +  useEffect(() => { if (!started.current) { started.current = true; void load(); } });
 +  const problem = row && draft ? timingProblem(draft, row.intent, row.restartSupported, row.restartSettings) : null;
 +  const inputClass = 'mt-1.5 w-full min-w-0 rounded-lg border border-overlay/15 bg-bg-elevated px-3 py-2 text-[15px] text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan';
-+  const time = draft?.installTimeSettings;
-+  const restart = draft?.restartSettings;
 +  const live = row?.installTimeSettings;
 +  const unchanged = !!row && JSON.stringify(draft) === JSON.stringify({ installTimeSettings: row.installTimeSettings, restartSettings: row.restartSettings });
-+  const setTime = (patch: Partial<NonNullable<TimingEdit['installTimeSettings']>>) => {
-+    if (!draft) return;
-+    setSaved(false);
-+    setDraft({ ...draft, installTimeSettings: { useLocalTime: time?.useLocalTime ?? false, startDateTime: time?.startDateTime ?? null, deadlineDateTime: time?.deadlineDateTime ?? null, ...patch } });
-+  };
++  const dirty = editing && !unchanged;
++  useEffect(() => {
++    onDirtyChange?.(dirty);
++    return () => onDirtyChange?.(false);
++  }, [dirty, onDirtyChange]);
++  const links = <dl className="mt-3 space-y-1 text-sm text-text-secondary">
++    <div><dt className="inline font-medium text-text-primary">Who gets it: </dt><dd className="inline">use Edit groups in the <Link href={appWorkspaceUrl(appId)} className="text-accent-cyan hover:underline">app workspace</Link>.</dd></div>
++    <div><dt className="inline font-medium text-text-primary">Future updates: </dt><dd className="inline">set in <Link href="/dashboard/updates" className="text-accent-cyan hover:underline">App updates</Link>.</dd></div>
++  </dl>;
 +
-+  return <section className="space-y-5" aria-label={INSTALL_DATES}>
++  return <section className="space-y-3 break-words" aria-label={INSTALL_DATES}>
 +    <div className="flex flex-wrap items-center justify-between gap-3">
 +      <h4 className={sectionHeading}>{editing ? 'Change dates' : 'Current dates'}</h4>
-+      <Button variant="outline" disabled={busy} onClick={() => void load()}>{busy ? 'Working…' : 'Refresh dates'}</Button>
++      <Button variant="outline" size="sm" disabled={busy} onClick={() => { if (!dirty || discardDates()) void load(); }}>{busy ? 'Working…' : 'Refresh dates'}</Button>
 +    </div>
 +
 +    {!rows && !error && <p className="text-sm text-text-secondary">Reading the current dates from Intune…</p>}
 +    {rows && rows.length === 0 && <p className="text-sm text-text-secondary">This version has no Required or Available groups in Intune. Use Edit groups in the app workspace, then press Refresh dates.</p>}
 +
-+    {rows && rows.length > 1 && <label className={fieldLabel}>Group
-+      <select aria-label="Group" className={inputClass} disabled={busy || editing} value={selected} onChange={e => { setSaved(false); choose(rows.find(r => r.id === e.target.value)); }}>
++    {error && <p role="alert" className="text-sm font-medium text-status-error">{error}</p>}
++    {row && editing && <p className="text-sm font-medium text-text-primary">{label(row)}</p>}
++    {!editing && rows && rows.length > 1 && <label className={fieldLabel}>Group
++      <select aria-label="Group" className={inputClass} disabled={busy} value={selected} onChange={e => { setSaved(false); choose(rows.find(r => r.id === e.target.value)); }}>
 +        {rows.map(r => <option key={r.id} value={r.id}>{label(r)}</option>)}
 +      </select>
 +    </label>}
@@ -1172,31 +1209,31 @@ index 000000000..ec4612cd0
 +      <Button disabled={busy || stale} onClick={() => { choose(row); setSaved(false); setEditing(true); }}>Edit dates</Button>
 +    </>}
 +
-+    {row && draft && editing && <fieldset disabled={busy || stale} className="min-w-0 space-y-5">
++    {row && draft && editing && <fieldset disabled={busy || stale} className="min-w-0 space-y-3">
 +      <TimingFields value={draft} onChange={next => { setSaved(false); setDraft(next); }} intent={row.intent} restartSupported={row.restartSupported} />
 +
-+      {problem && <p role="alert" className="text-sm font-medium text-status-error">{problem}</p>}
-+      <div className="flex flex-wrap gap-3">
++      <div className="sticky bottom-0 space-y-2 border-t border-overlay/10 bg-bg-surface py-3">
++        {problem && <p role="alert" className="text-sm font-medium text-status-error">{problem}</p>}
++        <div className="flex flex-wrap justify-end gap-3">
++        <Button variant="outline" disabled={busy} onClick={() => { choose(row); setEditing(false); }}>Cancel</Button>
 +        <Button disabled={busy || !!problem || unchanged} onClick={async () => {
++          onSavingChange?.(true);
 +          setBusy(true); setError(''); setSaved(false);
-+          let ok = false;
 +          try {
 +            await request({ assignmentId: row.id, token: row.token, edit: draft });
-+            ok = true; setSaved(true);
++            setEditing(false); setStale(true); setSaved(true);
++            // Read back the saved dates and get a fresh review token.
++            await load(true, row.id);
 +          } catch (e) { setError(e instanceof Error ? e.message : 'Could not save the dates.'); setStale(true); }
-+          finally { setBusy(false); }
-+          // Every save is followed by a new read, so the panel shows what Intune actually saved
-+          // and the next edit has a fresh review token.
-+          if (ok) { setStale(true); await load(true, row.id); }
-+        }}>Save to Intune</Button>
-+        <Button variant="outline" disabled={busy} onClick={() => { choose(row); setEditing(false); }}>Cancel</Button>
++          finally { setBusy(false); onSavingChange?.(false); }
++        }}>{busy ? 'Saving…' : 'Save to Intune'}</Button>
++        </div>
 +      </div>
 +    </fieldset>}
 +
-+    {saved && <p role="status" className="text-sm font-medium text-status-success">Saved to Intune. The dates above are what Intune has now.</p>}
-+    {error && <p role="alert" className="text-sm font-medium text-status-error">{error}</p>}
++    {saved && !busy && <p role="status" className="text-sm font-medium text-status-success">Saved to Intune. The dates above are what Intune has now.</p>}
 +
-+    {rows && rows.length > 0 && <details className="rounded-lg border border-overlay/10 px-4 py-3 text-sm leading-relaxed text-text-secondary">
++    {!editing && rows && rows.length > 0 && <details className="border-t border-overlay/10 pt-3 text-sm leading-relaxed text-text-secondary">
 +      <summary className="cursor-pointer font-medium text-text-primary">What changing dates does</summary>
 +      <ul className="mt-2 list-disc space-y-0.5 pl-5">
 +        <li>Computers that already have this version are not affected.</li>
@@ -1204,19 +1241,17 @@ index 000000000..ec4612cd0
 +        <li>It sets dates once. It does not install at restart or sign-in.</li>
 +        <li>The dates belong to this version. Check them again after an update.</li>
 +      </ul>
++      {links}
 +    </details>}
-+    <dl className="space-y-1.5 border-t border-overlay/10 pt-4 text-sm text-text-secondary">
-+      <div><dt className="inline font-medium text-text-primary">Who gets it: </dt><dd className="inline">use Edit groups in the <Link href={appWorkspaceUrl(appId)} className="text-accent-cyan hover:underline">app workspace</Link>.</dd></div>
-+      <div><dt className="inline font-medium text-text-primary">Future updates: </dt><dd className="inline">set in <Link href="/dashboard/updates" className="text-accent-cyan hover:underline">App updates</Link>.</dd></div>
-+    </dl>
++    {rows?.length === 0 && links}
 +  </section>;
 +}
 diff --git a/components/hrm/AppWorkspace.test.ts b/components/hrm/AppWorkspace.test.ts
 new file mode 100644
-index 000000000..f84d9c415
+index 000000000..fb6533f81
 --- /dev/null
 +++ b/components/hrm/AppWorkspace.test.ts
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,193 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot } from 'react-dom/client';
@@ -1296,6 +1331,19 @@ index 000000000..f84d9c415
 +  state.pilots = [];
 +  state.updatePolicy.mockClear();
 +  state.refetchPolicies.mockClear();
++});
++
++it('does not promise an installation for excluded or uninstall-only groups', async () => {
++  state.assignments = [
++    { intent: 'available', target: { '@odata.type': '#microsoft.graph.exclusionGroupAssignmentTarget' } },
++    { intent: 'uninstall', target: { '@odata.type': '#microsoft.graph.allDevicesAssignmentTarget' } },
++  ];
++  const node = document.createElement('div');
++  const root = createRoot(node);
++  await act(async () => root.render(createElement(AppWorkspace, { appId: 'one' })));
++  expect(node.textContent).toContain('No install assignments.');
++  expect(node.textContent).not.toContain('Available assignments remain optional');
++  await act(async () => root.unmount());
 +});
 +
 +it('shows current and next scopes, inline UpdatePolicySelector, live install dates, and hides empty Pilot status', async () => {
@@ -1399,10 +1447,10 @@ index 000000000..f84d9c415
 +});
 diff --git a/components/hrm/AppWorkspace.tsx b/components/hrm/AppWorkspace.tsx
 new file mode 100644
-index 000000000..4f795d0f3
+index 000000000..7c02e08cf
 --- /dev/null
 +++ b/components/hrm/AppWorkspace.tsx
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,232 @@
 +'use client';
 +import Link from 'next/link';
 +import { useEffect, useState } from 'react';
@@ -1419,7 +1467,9 @@ index 000000000..4f795d0f3
 +import { useMspOptional } from '@/hooks/useMspOptional';
 +import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 +import { assignmentTargetLabel } from '@/lib/intune/assignment-group-names';
-+import { effectiveInstallationRule, formatRestartBehavior, savedInstallationSummary } from '@/lib/hrm/rollout-workspace';
++import { installs as isInstallAssignment } from '@/lib/hrm/group-edit';
++import { audienceDiffers, effectiveInstallationRule, formatRestartBehavior, savedInstallationSummary } from '@/lib/hrm/rollout-workspace';
++import { describeAssignments } from '@/lib/hrm/deploy-review';
 +import type { AppUpdatePolicy, AutoUpdateScope, UpdatePolicyType } from '@/types/update-policies';
 +import { LatestAppAttempt } from './LatestAppAttempt';
 +import { EditAssignments } from './EditAssignments';
@@ -1432,9 +1482,9 @@ index 000000000..4f795d0f3
 +import { Button } from '@/components/ui/button';
 +import { Term } from './Term';
 +
-+const section = 'rounded-xl border border-overlay/10 bg-bg-surface p-5 sm:p-6 space-y-4';
++const section = 'min-w-0 break-words rounded-xl border border-overlay/10 bg-bg-surface p-4 sm:p-5 space-y-3';
 +
-+export function AppWorkspace({ appId }: { appId: string }) {
++export function AppWorkspace({ appId, inventoryHref = '/dashboard/inventory' }: { appId: string; inventoryHref?: string }) {
 +  const details = useAppDetails(appId);
 +  const insights = useAppInsights(appId);
 +  const { account } = useMicrosoftAuth();
@@ -1477,14 +1527,17 @@ index 000000000..4f795d0f3
 +  };
 +
 +  if (details.isLoading) return <p role="status" className="p-6 text-text-secondary">Loading app workspace…</p>;
-+  if (!app || app.id.toLowerCase() !== appId.toLowerCase()) return <section className={section}><h1 className="text-xl font-semibold text-text-primary">App workspace unavailable</h1><p role="alert" className="text-text-secondary">{details.error?.message || 'This copy could not be confirmed.'}</p><Button variant="outline" onClick={() => void details.refetch()}>Try again</Button><Link className="block text-accent-cyan" href="/dashboard/inventory">Back to Inventory</Link></section>;
++  if (!app || app.id.toLowerCase() !== appId.toLowerCase()) return <section className={section}><h1 className="text-xl font-semibold text-text-primary">App workspace unavailable</h1><p role="alert" className="text-text-secondary">{details.error?.message || 'This copy could not be confirmed.'}</p><Button variant="outline" onClick={() => void details.refetch()}>Try again</Button><Link className="block text-accent-cyan" href={inventoryHref}>Back to Inventory</Link></section>;
 +
-+  const savedGroups = policy?.deployment_config?.assignments?.map(row => `${row.groupName || (row.groupId ? 'Group name unavailable' : '') || ({ allDevices: 'All devices', allUsers: 'All users', group: 'Group', exclusionGroup: 'Excluded group' } as Record<string, string>)[row.type] || 'Target not reported'} · ${row.type === 'exclusionGroup' ? 'Excluded' : row.intent.charAt(0).toUpperCase() + row.intent.slice(1)}`) ?? policy?.deployment_config?.assignedGroups?.map(row => `${row.groupName || 'Group name unavailable'} · ${row.assignmentType}`) ?? [];
++  const saved = policy?.deployment_config;
++  const savedGroups = saved?.assignments?.length ? saved.assignments : saved?.assignedGroups?.map(row => ({
++    type: 'group' as const, groupId: row.groupId, groupName: row.groupName, intent: row.assignmentType,
++  })) ?? [];
++  const differentGroups = app.assignments && savedGroups.length > 0 && audienceDiffers(app.assignments, savedGroups);
 +
 +  const assignments = app.assignments ?? [];
-+  const scheduledDates = assignments.flatMap((row) => {
-+    if (String(row.target['@odata.type'] ?? '').includes('exclusionGroup')) return [];
-+    if (row.intent !== 'required' && row.intent !== 'available' && row.intent !== 'availableWithoutEnrollment') return [];
++  const installs = assignments.filter(isInstallAssignment);
++  const scheduledDates = installs.flatMap((row) => {
 +    const timing = row.settings?.installTimeSettings;
 +    if (!timing || (!timing.startDateTime && !timing.deadlineDateTime)) return [];
 +    const label = assignmentTargetLabel(row.target, app.assignmentGroupNames, app.assignmentGroupLookupFailures).replace(/^Group: /, '');
@@ -1498,13 +1551,13 @@ index 000000000..4f795d0f3
 +  const restart = app.installExperience?.deviceRestartBehavior ? formatRestartBehavior(app.installExperience.deviceRestartBehavior) : 'Not reported';
 +  const behavior = (value: typeof config) => !value ? 'Not reported' : value.installAfterRestartBeta ? 'After next restart · Beta' : value.deployMode === 'Silent' ? 'No toolkit windows' : value.deployMode === 'NonInteractive' ? 'No toolkit questions' : value.allowDefer ? 'Postponement when interactive' : 'Automatic toolkit mode';
 +  const nextSummary = effective?.policy.mode === 'existing' ? behavior(policy?.deployment_config?.psadtConfig ?? null) : effective?.policy.mode === 'restart' ? 'After next restart · Beta' : effective?.policy.mode === 'prompt' ? `Install or Defer · ${effective.policy.days} days` : effective?.policy.mode === 'silent' ? 'Silent' : 'Not reported';
-+  const hasAvailable = assignments.some(row => row.intent === 'available' || row.intent === 'availableWithoutEnrollment');
++  const hasAvailable = installs.some(row => row.intent !== 'required');
 +  const publishStatus = publishing.data?.schedule?.paused ? 'Paused' : publishing.data?.window ? publishing.data.window.open ? 'Publishing allowed now' : 'Outside publishing window' : 'Publishing status unavailable';
 +  const showPilotSection = ownTenant && (appPilots.length > 0 || Boolean(pilots.error));
 +
-+  return <div className="mx-auto max-w-7xl space-y-5">
-+    <nav aria-label="Breadcrumb" className="text-sm text-text-secondary"><Link href="/dashboard/inventory" className="text-accent-cyan hover:underline">Inventory</Link><span aria-hidden="true"> / </span>{app.displayName}</nav>
-+    <header className="flex flex-wrap items-center gap-4">
++  return <div className="mx-auto max-w-7xl space-y-4">
++    <nav aria-label="Breadcrumb" className="text-sm"><Link href={inventoryHref} className="text-accent-cyan hover:underline"><span aria-hidden="true">← </span>Inventory</Link></nav>
++    <header className="flex items-center gap-3">
 +      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-overlay/10 bg-bg-elevated">{icon.data?.icon?.value && !iconFailed ? <img onError={() => setIconFailed(true)} src={`data:${icon.data.icon.type || 'image/png'};base64,${icon.data.icon.value}`} alt={app.displayName} className="h-10 w-10 object-contain" /> : <AppIcon packageId={family || app.displayName} packageName={app.displayName} size="xl" className="h-12 w-12" />}</div>
 +      <div className="min-w-0">
 +        <h1 className="break-words text-2xl font-semibold text-text-primary">{app.displayName}</h1>
@@ -1512,19 +1565,23 @@ index 000000000..4f795d0f3
 +      </div>
 +    </header>
 +
-+    {ownTenant && <LatestAppAttempt attempt={insights.data?.appId === appId ? insights.data.latestAttempt : null} loading={insights.isLoading} error={Boolean(insights.error)} supported={insights.data?.supported} />}
-+    <section className={section} aria-label="Current release outcomes">{ownTenant ? <InstallStatusBar appId={appId} compact /> : <p>Install results are available only for your signed-in tenant.</p>}</section>
-+    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
++    <section className={section} aria-label="Current release outcomes">
++      {ownTenant ? <>
++        <InstallStatusBar appId={appId} compact />
++        <div className="border-t border-overlay/10 pt-3 text-sm text-text-secondary">
++          <LatestAppAttempt attempt={insights.data?.appId === appId ? insights.data.latestAttempt : null} loading={insights.isLoading} error={Boolean(insights.error)} supported={insights.data?.supported} />
++        </div>
++      </> : <p>Install results are available only for your signed-in tenant.</p>}
++    </section>
++    <div className="grid items-start gap-4 lg:grid-cols-2">
 +      <section className={section} aria-labelledby="current-copy">
-+        <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="current-copy" className="scroll-mt-24 text-lg font-semibold text-text-primary">Current release</h2><span className="rounded-md bg-overlay/5 px-2 py-1 text-xs text-text-secondary">Saved in Intune</span></div>
++        <h2 id="current-copy" className="scroll-mt-24 text-lg font-semibold text-text-primary">Current release</h2>
 +        <PreviousCopyNote appId={appId} />
-+        <p className="text-xs text-text-muted">Install results describe this Intune copy. Per-computer versions are not collected.</p>
-+        <dl className="grid gap-x-5 gap-y-4 text-sm sm:grid-cols-2">
++        <dl className="space-y-3 text-sm">
 +          <div>
 +            <dt className="font-medium text-text-primary">Who gets it</dt>
 +            <dd className="mt-1 space-y-2">
 +              <AppGroupsLine intuneAppId={appId} />
-+              <p className="text-xs text-text-muted">Each group is <Term term="required">Required</Term> or <Term term="available">Available</Term>.</p>
 +              <EditAssignments appId={appId} />
 +            </dd>
 +          </div>
@@ -1545,16 +1602,15 @@ index 000000000..4f795d0f3
 +                  ))}
 +                </ul>
 +              ) : (
-+                <p>{assignments.length === 0 ? 'No install assignments.' : 'As soon as possible (no scheduled dates).'}</p>
++                <p>{!app.assignments ? 'Assignments unavailable.' : !installs.length ? 'No install assignments.' : 'As soon as possible (no scheduled dates).'}</p>
 +              )}
 +              <AppTimingPanel appId={appId} groupNames={app.assignmentGroupNames} />
 +            </dd>
 +          </div>
 +          <div>
 +            <dt className="font-medium text-text-primary"><Term term="installPrompts">Install behavior</Term></dt>
-+            <dd className="mt-1 space-y-1 text-text-secondary">
++            <dd className="mt-1 text-text-secondary">
 +              <p>{current.isLoading ? 'Loading saved settings…' : savedInstallationSummary(config)}{!current.isLoading && hasAvailable && ' Available assignments remain optional in Company Portal.'}</p>
-+              <span className="block text-xs text-text-muted">Built into this package; changes take effect on the next deployment.</span>
 +            </dd>
 +          </div>
 +          <div>
@@ -1565,8 +1621,7 @@ index 000000000..4f795d0f3
 +        {current.error && <p role="alert" className="text-sm text-status-warning">Could not load saved installer settings.</p>}
 +      </section>
 +      <section className={section} aria-labelledby="next-rollout">
-+        <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="next-rollout" className="scroll-mt-24 text-lg font-semibold text-text-primary">Future updates</h2><span className="rounded-md bg-overlay/5 px-2 py-1 text-xs text-text-secondary">Saved settings</span></div>
-+        <p className="text-xs text-text-muted">How new versions of this app reach Intune and install. Nothing here changes the current release.</p>
++        <h2 id="next-rollout" className="scroll-mt-24 text-lg font-semibold text-text-primary">Future updates</h2>
 +        {ownTenant && (
 +          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-text-secondary">
 +            <span><Term term="autoUpdate">Tenant update policy</Term></span>
@@ -1588,13 +1643,19 @@ index 000000000..4f795d0f3
 +          </div>
 +        )}
 +        {!ownTenant ? <p className="text-sm text-text-secondary">Automatic installation policies are available only for your signed-in tenant.</p> : policies.isLoading || insights.isLoading ? <p role="status">Loading future update settings…</p> : policies.error ? <p role="alert">Could not read the tenant update policy. Refresh before editing.</p> : !family ? <p className="text-sm text-text-secondary">IntuneGet has no verified match for this app, so future update settings are not shown here.</p> : !automatic ? <p className="text-sm text-text-secondary">Auto-update is not on for this app in this tenant, so IntuneGet does not deploy its new versions on its own.</p> : <dl className="space-y-3 text-sm">
-+          <div><dt className="font-medium text-text-primary">Automatic updates</dt><dd className="mt-1 text-text-secondary">{policy?.is_enabled ? effective?.policy.mode === 'restart' ? 'On · broad updates held for restart Beta pilot' : 'On' : 'Off'}</dd></div>
-+          <div><dt className="font-medium text-text-primary">How it installs</dt><dd className="mt-1 space-y-2 text-text-secondary"><p>{nextSummary}{' · '}<span className="ml-2 text-xs text-text-muted">{effective?.source}</span></p>{!insights.error && <InstallationPolicyPanel apps={policy ? [policy] : []} appId={family} intuneAppId={appId} compact />}</dd></div>
-+          <div><dt className="font-medium text-text-primary">Who gets it</dt><dd className="mt-1 text-text-secondary">{effective?.policy.mode === 'restart' ? effective.policy.restartPilot ? `${effective.policy.restartPilot.groupName} · Required pilot only` : 'Choose a pilot group in Change how it installs.' : savedGroups.length ? savedGroups.join(', ') : 'No saved groups reported. Review groups before deployment.'}</dd></div>
++          {effective?.policy.mode === 'restart' && <div className="text-status-warning"><dt className="font-medium">Restart Beta pilot only</dt><dd>Broad automatic updates are held.</dd></div>}
++          <div><dt className="font-medium text-text-primary">How it installs</dt><dd className="mt-1 space-y-2 text-text-secondary"><p>{nextSummary}{effective && <span className="text-xs text-text-muted"> · {effective.source}</span>}</p>{!insights.error && <InstallationPolicyPanel apps={policy ? [policy] : []} appId={family} intuneAppId={appId} compact />}</dd></div>
++          <div>
++            <dt className="font-medium text-text-primary">Who gets it</dt>
++            <dd className="mt-1 text-text-secondary">{effective?.policy.mode === 'restart'
++              ? effective.policy.restartPilot ? `${effective.policy.restartPilot.groupName} · Required pilot only` : 'Choose a pilot group in Change how it installs.'
++              : savedGroups.length ? `Saved assignments: ${describeAssignments(savedGroups.map(row => ({ ...row, installTimeSettings: null })))}` : 'No saved groups reported. Review groups before deployment.'}</dd>
++            {effective?.policy.mode !== 'restart' && differentGroups && <dd className="mt-1 text-status-warning">Saved assignments differ from this release. Replacements that copy live groups use the assignments in Intune. Review the audience before deploying.</dd>}
++          </div>
 +          <div><dt className="font-medium text-text-primary">When it deploys to Intune</dt><dd className="mt-1 text-text-secondary">{publishStatus}</dd><dd className="mt-1"><Link href="/dashboard/updates#automatic-updates" className="text-accent-cyan hover:underline">Change the publishing window in App updates</Link></dd></div>
 +        </dl>}
-+        {(policies.error || rules.error || insights.error) && <p role="alert" className="text-sm text-status-warning">Some saved update settings could not be loaded.</p>}
-+        <p className="border-t border-overlay/10 pt-3 text-xs text-text-muted">{effective?.policy.mode === 'restart' ? `Restart Beta pilot only${effective.policy.restartPilot ? ` · ${effective.policy.restartPilot.groupName}` : ' · choose a pilot target before starting'}. Broad automatic updates are held.` : 'Changes apply to future automatic updates. Current and queued copies keep their settings.'}</p>
++        {ownTenant && !policies.error && (rules.error || insights.error) && <p role="alert" className="text-sm text-status-warning">Some saved update settings could not be loaded.</p>}
++        {family && !policies.error && <p className="border-t border-overlay/10 pt-3 text-xs text-text-muted">Current and queued copies keep their settings.</p>}
 +      </section>
 +    </div>
 +    {showPilotSection && (
@@ -1610,21 +1671,30 @@ index 000000000..4f795d0f3
 +        )}
 +      </section>
 +    )}
-+    <details className={section}><summary className="cursor-pointer text-sm font-medium text-text-primary">Timing and policy details</summary><div className="space-y-3 text-sm text-text-secondary"><p>{savedInstallationSummary(config)}</p><p>Install dates edits live availability, deadlines and restart grace for this copy. Offline computers install after reconnecting.</p><p>Intune in-use handling, restart grace and toolkit postponement are separate settings.</p><div className="flex flex-wrap gap-x-4 gap-y-2"><Link href="/dashboard/updates#automatic-updates" className="text-accent-cyan hover:underline">When can IntuneGet send automatic updates to Intune?</Link><Link href="/dashboard/help#automatic-installation-policy" className="text-accent-cyan hover:underline">Installation policy help</Link></div></div></details>
-+    {ownTenant && <details className={section}><summary className="cursor-pointer text-sm font-medium text-text-primary">App activity</summary><div className="pt-3"><AppActivityTimeline appId={appId} /></div></details>}
++    <div className="divide-y divide-overlay/10 rounded-xl border border-overlay/10 bg-bg-surface px-4 text-sm text-text-secondary">
++      {ownTenant && <details className="py-3"><summary className="cursor-pointer font-medium text-text-primary">App activity</summary><div className="pt-3"><AppActivityTimeline appId={appId} /></div></details>}
++      <details className="space-y-2 py-3">
++        <summary className="cursor-pointer font-medium text-text-primary">Timing and policy details</summary>
++        <p>Install results describe this Intune copy. Per-computer versions are not collected.</p>
++        <p>Use Install dates to change availability, deadlines and restart grace for this copy. Offline computers install after reconnecting.</p>
++        <p>Install behavior is built into the package. Changes take effect on the next deployment. Intune in-use handling, restart grace and toolkit postponement are separate settings.</p>
++        <div className="flex flex-wrap gap-x-4 gap-y-2"><Link href="/dashboard/updates#automatic-updates" className="text-accent-cyan hover:underline">Publishing window</Link><Link href="/dashboard/help#automatic-installation-policy" className="text-accent-cyan hover:underline">Installation policy help</Link></div>
++      </details>
++    </div>
 +  </div>;
 +}
 diff --git a/components/hrm/InstallationPolicyPanel.test.ts b/components/hrm/InstallationPolicyPanel.test.ts
 new file mode 100644
-index 000000000..114d53fed
+index 000000000..733c52589
 --- /dev/null
 +++ b/components/hrm/InstallationPolicyPanel.test.ts
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,183 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
 +import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 +import type { AppUpdatePolicy, DeploymentConfig } from '@/types/update-policies';
++vi.mock('@/hooks/useUpdateSchedule', () => ({ useUpdateSchedule: () => ({data:{window:{open:false,reason:'Month-end freeze'}}}) }));
 +const state = vi.hoisted(() => ({ mutate: vi.fn(), reset: vi.fn(), exceptionMode: 'silent', restartPilotSupported: undefined as boolean | undefined, eligibility: undefined as { appId: string; problem: string | null }[] | undefined }));
 +vi.mock('@/hooks/useInstallationPolicy', () => ({ useInstallationPolicy: () => ({ data: { supported: true, shared: { mode: 'existing', days: 3 }, exceptions: [{ appId: 'vendor.app', mode: state.exceptionMode, days: 3 }], restartEligibility: state.eligibility, restartPilotSupported: state.restartPilotSupported }, action: { mutate: state.mutate, reset: state.reset, isPending: false } }) }));
 +vi.mock('./StartupInstallations', () => ({ StartupInstallationsLink: () => createElement('button', null, 'Startup install results (Beta)') }));
@@ -1635,10 +1705,31 @@ index 000000000..114d53fed
 +const apps = [{ id: 'policy', winget_id: 'Vendor.App', deployment_config: { displayName: 'Vendor App' } }] as AppUpdatePolicy[];
 +const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent === label)!;
 +beforeEach(async () => { state.mutate.mockReset(); state.exceptionMode = 'silent'; state.eligibility = undefined; state.restartPilotSupported = undefined; apps[0].deployment_config = { displayName: 'Vendor App', installScope: 'machine', installerType: 'msi' } as DeploymentConfig; const node = document.createElement('div'); document.body.append(node); root = createRoot(node); await act(async () => root.render(createElement(InstallationPolicyPanel, { apps }))); });
-+afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; });
++afterEach(async () => { vi.unstubAllGlobals(); await act(async () => root.unmount()); document.body.innerHTML = ''; });
++it('keeps the current draft unless discarding is confirmed on scope changes and close', async () => {
++  const confirm = vi.fn(() => false);
++  vi.stubGlobal('confirm', confirm);
++  await act(async () => button('Edit installation policy').click());
++  await act(async () => document.querySelector<HTMLInputElement>('input[value="prompt"]')!.click());
++  const scope = document.querySelector('select')!;
++  await act(async () => { scope.value = 'Vendor.App'; scope.dispatchEvent(new Event('change', { bubbles: true })); });
++  expect(scope.value).toBe('');
++  await act(async () => button('Edit app exception').click());
++  await act(async () => button('Close').click());
++  expect(confirm).toHaveBeenCalledTimes(3);
++  expect(document.querySelector<HTMLInputElement>('input[value="prompt"]')!.checked).toBe(true);
++  confirm.mockReturnValue(true);
++  await act(async () => button('Edit app exception').click());
++  expect(scope.value).toBe('Vendor.App');
++  await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
++  await act(async () => button('Close').click());
++  expect(confirm).toHaveBeenCalledTimes(5);
++  expect(document.querySelector('[role="dialog"]')).toBeNull();
++  expect(state.mutate).not.toHaveBeenCalled();
++});
 +it('opens a labeled right-side panel with the actual saved rule without activating a replacement', async () => {
 +  expect(document.querySelector('[role="dialog"]')).toBeNull();
-+  await act(async () => button('Edit shared policy').click());
++  await act(async () => button('Edit installation policy').click());
 +  const panel = document.querySelector('[role="dialog"]')!;
 +  expect(panel.className).toContain('right-0'); expect(panel.getAttribute('aria-labelledby')).toBeTruthy();
 +  expect(document.querySelector<HTMLInputElement>('input[value="existing"]')!.checked).toBe(true);
@@ -1649,25 +1740,29 @@ index 000000000..114d53fed
 +  expect(document.body.textContent).toContain('Unsaved changes');
 +  await act(async () => button('Save shared policy').click());
 +  expect(state.mutate.mock.calls[0][0]).toEqual({ action: 'save', appId: '', policy: { mode: 'prompt', days: 3 } });
-+  expect(document.body.textContent).toContain('may run silently');
-+  await act(async () => button('Close').click());
++  expect(document.body.textContent).toContain('may not see a prompt');
++  await act(async () => state.mutate.mock.calls[0][1].onSuccess());
++  await act(async () => button('Done').click());
 +  expect(document.querySelector('[role="dialog"]')).toBeNull();
 +});
 +it('counts app exceptions in the status bar with the right plural and lists them in the panel', async () => {
-+  const bar = document.querySelector('section[aria-label="How automatic updates install"]')!;
++  const bar = document.querySelector('section[aria-label="Installation policy"]')!;
 +  expect(bar.textContent).toContain('Use each app’s saved settings · 1 app exception');
 +  expect(bar.textContent).not.toContain('1 app exceptions');
 +  expect(bar.textContent).not.toContain('Review app exceptions');
-+  await act(async () => button('Edit shared policy').click());
++  await act(async () => button('Edit installation policy').click());
 +  const panel = document.querySelector('[role="dialog"]')!;
 +  expect(panel.textContent).toContain('App exceptions');
 +  expect(panel.textContent).toContain('Vendor App');
 +  expect(panel.textContent).toContain('Startup install results (Beta)');
 +});
 +it('lets an app return to inheritance without rewriting the shared policy', async () => {
-+  await act(async () => button('Edit shared policy').click()); await act(async () => button('Edit app exception').click());
++  await act(async () => button('Edit installation policy').click()); await act(async () => button('Edit app exception').click());
 +  const inherit = [...document.querySelectorAll('input')].find(i => i.type === 'checkbox')!;
++  expect(document.querySelector<HTMLSelectElement>('select')!.value).toBe('Vendor.App');
 +  await act(async () => inherit.click());
++  expect(document.querySelector('input[type="radio"]')).toBeNull();
++  expect(document.body.textContent).toContain('Keep each app’s saved installation settings');
 +  await act(async () => button('Use shared policy').click());
 +  expect(state.mutate.mock.calls[0][0]).toMatchObject({ action: 'inherit', appId: 'vendor.app' });
 +});
@@ -1679,7 +1774,7 @@ index 000000000..114d53fed
 +  state.exceptionMode = 'restart';
 +  apps[0].deployment_config = { ...apps[0].deployment_config, ...fields } as DeploymentConfig;
 +  await act(async () => root.render(createElement(InstallationPolicyPanel, { apps })));
-+  await act(async () => button('Edit shared policy').click()); await act(async () => button('Edit app exception').click());
++  await act(async () => button('Edit installation policy').click()); await act(async () => button('Edit app exception').click());
 +  expect(document.querySelector<HTMLInputElement>('input[value="restart"]')!.disabled).toBe(true);
 +  expect(document.body.textContent).toContain(message);
 +  expect(button('Save for this app').disabled).toBe(true);
@@ -1692,19 +1787,20 @@ index 000000000..114d53fed
 +it('shows restrictions found in the current package by the server', async () => {
 +  state.eligibility = [{ appId: 'vendor.app', problem: 'The startup installer Beta cannot be used for New computer setup.' }];
 +  await act(async () => root.render(createElement(InstallationPolicyPanel, { apps })));
-+  await act(async () => button('Edit shared policy').click()); await act(async () => button('Edit app exception').click());
++  await act(async () => button('Edit installation policy').click()); await act(async () => button('Edit app exception').click());
 +  expect(document.querySelector<HTMLInputElement>('input[value="restart"]')!.disabled).toBe(true);
 +  expect(document.body.textContent).toContain('New computer setup');
 +});
 +it('allows restart for an eligible saved update relationship', async () => {
 +  apps[0].deployment_config = { ...apps[0].deployment_config, relationships: [{ relationshipType: 'supersedence', supersedenceType: 'update', targetId: 'fixture-app', targetDisplayName: 'Fixture' }] } as DeploymentConfig;
 +  await act(async () => root.render(createElement(InstallationPolicyPanel, { apps })));
-+  await act(async () => button('Edit shared policy').click()); await act(async () => button('Edit app exception').click());
++  await act(async () => button('Edit installation policy').click()); await act(async () => button('Edit app exception').click());
 +  const restart = document.querySelector<HTMLInputElement>('input[value="restart"]')!;
 +  expect(restart.disabled).toBe(false);
 +  await act(async () => restart.click());
 +  expect(button('Save for this app').disabled).toBe(true);
 +  expect(state.mutate).not.toHaveBeenCalled();
++  expect(document.body.textContent).toMatch(/Month-end freeze.*Select fixture pilot/);
 +  await act(async () => button('Select fixture pilot').click());
 +  await act(async () => button('Save for this app').click());
 +  expect(state.mutate.mock.calls[0][0]).toMatchObject({ policy: { mode: 'restart', restartPilot: { groupId: '33333333-3333-4333-8333-333333333333' } } });
@@ -1722,7 +1818,7 @@ index 000000000..114d53fed
 +it('confirms an app save only after success, offers Done, and allows further edits', async () => {
 +  await act(async () => root.render(createElement(InstallationPolicyPanel, { apps, appId: 'Vendor.App' })));
 +  await act(async () => button('Change how it installs').click());
-+  expect(document.querySelector('[role="dialog"]')!.textContent).toContain('For Vendor App only. Applies to future automatic packages.');
++  expect(document.querySelector('[role="dialog"]')!.textContent).toContain('For Vendor App only. Choose how future automatic updates install.');
 +  await act(async () => document.querySelector<HTMLInputElement>('input[value="prompt"]')!.click());
 +  await act(async () => button('Save for this app').click());
 +  expect(state.mutate.mock.calls[0][0]).toMatchObject({ action: 'save', appId: 'Vendor.App', policy: { mode: 'prompt', days: 3 } });
@@ -1743,13 +1839,13 @@ index 000000000..114d53fed
 +});
 +
 +it('keeps shared save and inheritance success distinct', async () => {
-+  await act(async () => button('Edit shared policy').click());
++  await act(async () => button('Edit installation policy').click());
 +  await act(async () => document.querySelector<HTMLInputElement>('input[value="prompt"]')!.click());
 +  await act(async () => button('Save shared policy').click());
 +  await act(async () => state.mutate.mock.calls[0][1].onSuccess());
 +  expect(document.body.textContent).toContain('Shared policy saved for future automatic packages. Apps with their own exceptions keep their settings.');
 +  await act(async () => button('Done').click());
-+  await act(async () => button('Edit shared policy').click()); await act(async () => button('Edit app exception').click());
++  await act(async () => button('Edit installation policy').click()); await act(async () => button('Edit app exception').click());
 +  await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
 +  await act(async () => button('Use shared policy').click());
 +  expect(state.mutate.mock.calls[1][0]).toMatchObject({ action: 'inherit', appId: 'vendor.app' });
@@ -1759,11 +1855,11 @@ index 000000000..114d53fed
 +});
 +
 +it('names the row and the panel the same and does not offer the restart Beta where the server cannot run it', async () => {
-+  expect(document.querySelector('section[aria-label="How automatic updates install"] h3')!.textContent).toBe('How automatic updates install:');
++  expect(document.querySelector('section[aria-label="Installation policy"] h3')!.textContent).toBe('Installation policy:');
 +  state.restartPilotSupported = false;
-+  await act(async () => button('Edit shared policy').click());
++  await act(async () => button('Edit installation policy').click());
 +  const panel = document.querySelector('[role="dialog"]')!;
-+  expect(panel.querySelector('h2')!.textContent).toBe('How automatic updates install');
++  expect(panel.querySelector('h2')!.textContent).toBe('Installation policy');
 +  await act(async () => { const select = panel.querySelector('select')!; select.value = 'Vendor.App'; select.dispatchEvent(new Event('change', { bubbles: true })); });
 +  expect(panel.querySelector('input[value="silent"]')).not.toBeNull();
 +  expect(panel.querySelector('input[value="restart"]')).toBeNull();
@@ -1771,17 +1867,17 @@ index 000000000..114d53fed
 +});
 +it('still shows a saved restart Beta rule where the server no longer supports it', async () => {
 +  state.restartPilotSupported = false; state.exceptionMode = 'restart';
-+  await act(async () => button('Edit shared policy').click());
++  await act(async () => button('Edit installation policy').click());
 +  const panel = document.querySelector('[role="dialog"]')!;
 +  await act(async () => { const select = panel.querySelector('select')!; select.value = 'Vendor.App'; select.dispatchEvent(new Event('change', { bubbles: true })); });
 +  expect(panel.querySelector<HTMLInputElement>('input[value="restart"]')!.checked).toBe(true);
 +});
 diff --git a/components/hrm/InstallationPolicyPanel.tsx b/components/hrm/InstallationPolicyPanel.tsx
 new file mode 100644
-index 000000000..788b92dca
+index 000000000..6b43f4972
 --- /dev/null
 +++ b/components/hrm/InstallationPolicyPanel.tsx
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,161 @@
 +'use client';
 +import { useState } from 'react';
 +import Link from 'next/link';
@@ -1792,12 +1888,13 @@ index 000000000..788b92dca
 +import { startupInstallationProblem } from '@/lib/hrm/startup-installation';
 +import type { AppUpdatePolicy } from '@/types/update-policies';
 +import { PilotGroupPicker } from './PilotGroupPicker';
++import { PilotStartConfirmation, usePilotWindowReason } from './PilotRollouts';
 +import { usePilots } from '@/hooks/usePilots';
 +import { StatusStripRow } from './StatusStripRow';
 +import { StartupInstallationsLink } from './StartupInstallations';
 +
 +// One name for this setting on every screen: the App updates row, the app page and the panel title.
-+export const HOW_UPDATES_INSTALL = 'How automatic updates install';
++export const HOW_UPDATES_INSTALL = 'Installation policy';
 +export const CHANGE_HOW_IT_INSTALLS = 'Change how it installs';
 +export const appExceptionCount = (n: number) => n === 1 ? '1 app exception' : `${n} app exceptions`;
 +
@@ -1810,11 +1907,12 @@ index 000000000..788b92dca
 +  const [saved, setSaved] = useState(false);
 +  if (data?.supported === false) return null;
 +  const exceptions = data?.exceptions ?? [];
-+  const selectedName = apps.find(app => app.winget_id.toLowerCase() === selected.toLowerCase())?.deployment_config?.displayName || selected;
++  const selectedApp = apps.find(app => app.winget_id.toLowerCase() === selected.toLowerCase());
++  const selectedName = selectedApp?.deployment_config?.displayName || selected;
 +  const saveMessage = selected && !inherit && draft.mode === 'restart' ? 'Rule saved. No deployment started.'
 +    : selected ? inherit ? `${selectedName} now uses the shared policy for future automatic packages.` : `Saved for ${selectedName}. Future automatic packages for this app will use these settings.`
 +    : 'Shared policy saved for future automatic packages. Apps with their own exceptions keep their settings.';
-+  const selectedConfig = apps.find(app => app.winget_id.toLowerCase() === selected.toLowerCase())?.deployment_config;
++  const selectedConfig = selectedApp?.deployment_config;
 +  const restartProblem = data?.restartPilotSupported === false ? 'Restart Beta requires a validated startup workflow on this server.' : data?.restartEligibility?.find(app => app.appId === selected.toLowerCase())?.problem
 +    ?? startupInstallationProblem({ ...selectedConfig, customDetection: selectedConfig?.psadtConfig?.customDetection });
 +  const invalidRestart = !!selected && !inherit && draft.mode === 'restart' && (!!restartProblem || !draft.restartPilot?.groupId);
@@ -1824,7 +1922,9 @@ index 000000000..788b92dca
 +  const restartOffered = data?.restartPilotSupported !== false || draft.mode === 'restart' || stored?.mode === 'restart';
 +  const dirty = !!stored && (inherit !== (!!selected && !savedException) || (!inherit && (draft.mode !== stored.mode || draft.days !== stored.days || (draft.mode === 'restart' && draft.restartPilot?.groupId !== stored.restartPilot?.groupId))));
 +  const effectiveMode = selected && inherit && data?.shared ? data.shared.mode : draft.mode;
++  const canLeave = () => !action.isPending && (!open || saved || !dirty || window.confirm('Discard unsaved installation policy changes?'));
 +  const choose = (appId: string) => {
++    if (!canLeave()) return;
 +    setSelected(appId); setSaved(false); action.reset();
 +    const exception = exceptions.find(p => p.appId.toLowerCase() === appId.toLowerCase());
 +    setInherit(!!appId && !exception);
@@ -1833,64 +1933,87 @@ index 000000000..788b92dca
 +  // HRM patch 0058 (choice 4B): one strip row; the rule's details and links are in the dialog.
 +  const summaryPolicy = (appId ? exceptions.find(p => p.appId.toLowerCase() === appId.toLowerCase()) : undefined) ?? data?.shared;
 +  const sharedSummary = !summaryPolicy ? null : summaryPolicy.mode === 'existing' ? 'Use each app’s saved settings' : summaryPolicy.mode === 'prompt' ? `Users can postpone · ${summaryPolicy.days} days` : summaryPolicy.mode === 'restart' ? 'Install after next restart · Beta' : 'Install without postponement';
-+  const editor = <Dialog open={open} onOpenChange={value => { if (!action.isPending) { setOpen(value); if (value) choose(appId ?? ''); } }}>
-+        <DialogTrigger asChild><Button variant={compact ? 'outline' : 'ghost'} size="sm" className={compact ? undefined : 'h-7 whitespace-nowrap px-0 text-accent-cyan hover:bg-transparent hover:text-accent-cyan hover:underline'} disabled={!data?.shared}>{appId ? CHANGE_HOW_IT_INSTALLS : 'Edit shared policy'}</Button></DialogTrigger>
++  const close = () => { if (canLeave()) setOpen(false); };
++  const editor = <Dialog open={open} onOpenChange={value => { if (value) { choose(appId ?? ''); setOpen(true); } else close(); }}>
++        <DialogTrigger asChild><Button variant={compact ? 'outline' : 'link'} size="sm" className={compact ? undefined : 'justify-self-start px-0 text-accent-cyan'} disabled={!data?.shared}>{appId ? CHANGE_HOW_IT_INSTALLS : 'Edit installation policy'}</Button></DialogTrigger>
 +        <DialogContent side="right" onInteractOutside={e => { if (action.isPending) e.preventDefault(); }} onEscapeKeyDown={e => { if (action.isPending) e.preventDefault(); }} hideCloseButton={action.isPending}>
-+          <DialogHeader className="pr-12"><DialogTitle>{HOW_UPDATES_INSTALL}</DialogTitle><DialogDescription>{selected ? `For ${selectedName} only. ` : 'Shared policy, for every app with Auto-update on. '}{effectiveMode === 'restart' ? 'Applies only to an explicitly started restart Beta pilot.' : 'Applies to future automatic packages.'} Current and queued packages stay unchanged.</DialogDescription></DialogHeader>
++          <DialogHeader className="pr-12">
++            <DialogTitle>{HOW_UPDATES_INSTALL}</DialogTitle>
++            <DialogDescription>{selected && `For ${selectedName} only. `}{effectiveMode === 'restart'
++              ? 'Only a restart pilot you start separately uses this rule. Saving does not deploy it.'
++              : 'Choose how future automatic updates install. Current and queued packages stay unchanged.'}</DialogDescription>
++          </DialogHeader>
 +          <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-5">
-+            <div className="text-sm"><h3 className="font-medium text-text-primary">1. Scope</h3>{draft.mode === 'restart' && <p className="mt-1 text-text-secondary">App-scoped restart Beta pilot only. Save the rule, then explicitly start its selected pilot.</p>}<p role="status" className="mt-1 text-text-muted">{dirty && !saved ? 'Unsaved changes' : 'Saved settings'}</p></div>{appId ? <div className="text-sm"><span className="text-text-muted">Applies to</span><p className="mt-1 font-medium text-text-primary">{apps.find(app => app.winget_id.toLowerCase() === appId.toLowerCase())?.deployment_config?.displayName || appId}</p></div> : <label className="block text-sm text-text-secondary">Apply to
-+              <select className="mt-2 w-full rounded-lg border border-overlay/15 bg-bg-elevated p-3 text-text-primary" value={selected} disabled={action.isPending} onChange={e => choose(e.target.value)}>
-+                {!appId && <option value="">All apps with Auto-update on</option>}
++            {!appId && <label className="block text-sm font-medium text-text-primary">Apply to
++              <select className="mt-2 w-full rounded-lg border border-overlay/15 bg-bg-elevated p-2 text-text-primary" value={selectedApp?.winget_id ?? selected} disabled={action.isPending} onChange={e => choose(e.target.value)}>
++                <option value="">All apps with Automatic updates enabled</option>
++                {selected && !selectedApp && <option value={selected}>{selected} · App exception</option>}
 +                {apps.map(app => <option key={app.id} value={app.winget_id}>{app.deployment_config?.displayName || app.winget_id}{exceptions.some(p => p.appId.toLowerCase() === app.winget_id.toLowerCase()) ? ' · App exception' : ' · Uses shared policy'}</option>)}
 +              </select></label>}
-+            {!appId && !selected && exceptions.length > 0 && <div className="text-sm"><h3 className="font-medium text-text-primary">App exceptions</h3><ul className="mt-1 divide-y divide-overlay/10">{exceptions.map(exception => <li key={exception.appId} className="flex flex-wrap items-center justify-between gap-2 py-2"><div className="min-w-0"><span className="text-text-primary">{apps.find(a => a.winget_id.toLowerCase() === exception.appId.toLowerCase())?.deployment_config?.displayName || exception.appId}</span><p className="text-xs text-text-muted">{installationPolicySummary(exception)}</p></div><button type="button" className="text-xs text-accent-cyan hover:underline disabled:opacity-50" disabled={action.isPending} onClick={() => choose(exception.appId)}>Edit app exception</button></li>)}</ul></div>}
++            {!appId && !selected && exceptions.length > 0 && <details className="text-sm">
++              <summary className="cursor-pointer font-medium text-text-primary">App exceptions ({exceptions.length})</summary>
++              <ul className="mt-1 divide-y divide-overlay/10">{exceptions.map(exception => <li key={exception.appId} className="flex flex-wrap items-center justify-between gap-2 py-2">
++                <div className="min-w-0"><span className="text-text-primary">{apps.find(a => a.winget_id.toLowerCase() === exception.appId.toLowerCase())?.deployment_config?.displayName || exception.appId}</span><p className="text-xs text-text-muted">{installationPolicySummary(exception)}</p></div>
++                <button type="button" className="text-xs text-accent-cyan hover:underline disabled:opacity-50" disabled={action.isPending} onClick={() => choose(exception.appId)}>Edit app exception</button>
++              </li>)}</ul>
++            </details>}
 +            {selected && <label className="flex items-center gap-2 text-sm text-text-primary"><input type="checkbox" checked={inherit} disabled={action.isPending} onChange={e => { setInherit(e.target.checked); setSaved(false); action.reset(); }} />Use shared policy</label>}
-+            <fieldset disabled={action.isPending || (!!selected && inherit)} className="space-y-4 disabled:opacity-50">
-+              <legend className="mb-2 text-sm font-medium text-text-primary">2. What staff see</legend>
++            {!inherit && <fieldset disabled={action.isPending} className="space-y-2 disabled:opacity-50">
++              <legend className="mb-2 text-sm font-medium text-text-primary">What staff see</legend>
 +              {([
 +                ['prompt', 'Let users install now or postpone', 'Postponement starts at each computer’s first install attempt.'],
 +                ['silent', 'Install automatically', 'Install when Intune runs the Required assignment, without a postponement prompt.'],
 +                ['existing', 'Use each app’s saved settings', 'Use the update policy’s saved installation settings.'],
-+              ] as const).map(([mode, label, hint]) => <label key={mode} className="flex items-start gap-3 rounded-lg border border-overlay/10 p-3 text-sm"><input className="mt-1" name="installation-behavior" type="radio" value={mode} checked={draft.mode === mode} onChange={() => { setDraft({ ...draft, mode }); setSaved(false); action.reset(); }} /><span><span className="block text-text-primary font-medium">{label}</span><span className="block text-xs text-text-muted mt-1">{hint}</span></span></label>)}
++              ] as const).map(([mode, label, hint]) => (
++                <label key={mode} className="flex cursor-pointer items-start gap-3 rounded-lg border border-overlay/10 p-3 text-sm has-checked:border-accent-cyan/50 has-checked:bg-accent-cyan/5">
++                  <input className="mt-1" name="installation-behavior" type="radio" value={mode} checked={draft.mode === mode} onChange={() => { setDraft({ ...draft, mode }); setSaved(false); action.reset(); }} />
++                  <span><span className="block text-text-primary font-medium">{label}</span>{draft.mode === mode && <span className="block text-xs text-text-secondary mt-1">{hint}</span>}</span>
++                </label>
++              ))}
 +              {selected && restartOffered && <label className="flex items-start gap-3 rounded-lg border border-status-warning/25 p-3 text-sm"><input type="radio" className="mt-1" name="installation-behavior" value="restart" checked={draft.mode === 'restart'} disabled={!!restartProblem} aria-describedby={restartProblem ? 'restart-installation-restriction' : undefined} onChange={() => { setDraft({ ...draft, mode: 'restart' }); setSaved(false); action.reset(); }} /><span><span className="block font-medium text-text-primary">Install after next restart · Beta</span><span className="block text-xs text-text-muted mt-1">Machine-wide MSI/EXE apps only. Requires a selected pilot group. No forced reboot or deadline.</span></span></label>}
 +              {selected && restartOffered && restartProblem && <p id="restart-installation-restriction" role={invalidRestart ? 'alert' : undefined} className="text-xs text-status-warning">{restartProblem} Review the app’s saved deployment configuration before choosing this Beta.</p>}
-+              {selected && draft.mode === 'restart' && <div className="space-y-3 rounded-lg border border-status-warning/25 p-3 motion-safe:animate-in motion-safe:fade-in-0 duration-150"><p className="text-sm text-text-secondary">Stages first, then installs after the device next starts. No forced reboot. Local startup test passed; Intune delivery is not yet tested.</p><PilotGroupPicker selected={draft.restartPilot ? { id: draft.restartPilot.groupId, displayName: draft.restartPilot.groupName } : null} onSelect={group => { setDraft({ ...draft, restartPilot: group ? { groupId: group.id, groupName: group.displayName } : undefined }); setSaved(false); action.reset(); }} enabled={open} disabled={action.isPending || inherit} /><p className="text-xs text-text-muted">Saving does not deploy. A selected security group is required; broad automatic updates are held while this Beta rule is selected.</p></div>}
++              {selected && draft.mode === 'restart' && <div className="space-y-3 rounded-lg border border-status-warning/25 p-3 motion-safe:animate-in motion-safe:fade-in-0 duration-150"><p className="text-sm text-text-secondary">Stages first, then installs after the device next starts. No forced reboot. Local startup test passed; Intune delivery is not yet tested.</p><RestartWindowNotice /><PilotGroupPicker selected={draft.restartPilot ? { id: draft.restartPilot.groupId, displayName: draft.restartPilot.groupName } : null} onSelect={group => { setDraft({ ...draft, restartPilot: group ? { groupId: group.id, groupName: group.displayName } : undefined }); setSaved(false); action.reset(); }} enabled={open} disabled={action.isPending || inherit} /><p className="text-xs text-text-muted">Saving does not deploy. A selected security group is required; broad automatic updates are held while this Beta rule is selected.</p></div>}
 +              {draft.mode === 'prompt' && <label className="block text-sm text-text-secondary">Days users can postpone
 +                <select aria-label="Days users can postpone" className="mt-2 w-full rounded-lg border border-overlay/15 bg-bg-elevated p-3 text-text-primary" value={draft.days} onChange={e => { setDraft({ ...draft, days: Number(e.target.value) }); setSaved(false); action.reset(); }}>{Array.from({ length: 14 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} {n === 1 ? 'day' : 'days'}</option>)}</select>
 +              </label>}
-+            </fieldset>
-+            <div key={effectiveMode} className="rounded-lg bg-overlay/5 p-4 text-sm text-text-secondary space-y-2 motion-safe:animate-in motion-safe:fade-in-0 duration-150"><h3 className="font-medium text-text-primary">3. Employee preview</h3>
-+              <p>{selected && inherit && data?.shared ? installationPolicySummary(data.shared) : installationPolicySummary(draft)}.</p>
-+              {effectiveMode === 'restart' ? <p>Beta: waits for a later Windows startup, without forcing a restart or applying a three-day deadline. Intune may report retry or failure while waiting. Startup install results shows what computers report, once set up.</p> : effectiveMode === 'prompt' ? <p>Prompts use the app’s installer toolkit. If no user is signed in, or the app does not need to close, installation may run silently. After the choice period, the next Intune attempt installs the update. Reminders follow Intune retry checks.</p> : effectiveMode === 'silent' ? <p>Installs when Intune runs the Required assignment, without a postponement prompt.</p> : <p>Uses the app’s saved installation behavior. Review its deployment configuration to see whether it installs silently, offers postponement or uses the startup Beta.</p>}
-+              {effectiveMode === 'restart' && <p>Installation may continue after sign-in.</p>}
++            </fieldset>}
++            <details open={effectiveMode === 'restart'} className="border-t border-overlay/10 pt-4 text-sm text-text-secondary space-y-2">
++              <summary className="cursor-pointer font-medium text-text-primary">Employee preview</summary>
++              {effectiveMode === 'restart' ? <p>Installation waits for a later Windows startup and may continue after sign-in. No restart is forced. Intune may report retry or failure while waiting.</p>
++                : effectiveMode === 'prompt' ? <p>Staff may not see a prompt if nobody is signed in or the app can stay open. After the postponement period, installation runs at the next Intune attempt.</p>
++                : effectiveMode === 'silent' ? <p>Installs when Intune runs the Required assignment, without a postponement prompt.</p>
++                : <p>Uses the app’s saved installation behavior. Review its deployment configuration to see whether it installs silently, offers postponement or uses the startup Beta.</p>}
++              <p className="text-xs text-text-muted">{effectiveMode === 'restart' ? 'Only an explicitly started restart Beta pilot uses this rule.' : 'Manual updates and ordinary pilots keep their own reviewed settings.'} Current and queued packages do not change.</p>
++              {data?.shared && <dl className="flex justify-between gap-3 py-2">
++                <dt className="text-text-muted">Intune delivery</dt>
++                <dd className="text-right font-medium text-text-primary">When Intune runs the assignment<span className="block text-xs font-normal text-text-muted">No fixed computer installation time</span></dd>
++              </dl>}
++              <Link href="/dashboard/inventory" onNavigate={e => { if (!canLeave()) e.preventDefault(); }} className="text-xs text-accent-cyan hover:underline">Open Inventory for install results</Link>
++            </details>
++            <div className="flex flex-wrap gap-4 text-xs"><Link href="/dashboard/help#automatic-installation-policy" target="_blank" rel="noopener noreferrer" className="text-accent-cyan hover:underline">Automatic installation guide<span className="sr-only"> (opens in a new tab)</span></Link>
++              {!appId && <span onClickCapture={e => { if (!canLeave()) e.stopPropagation(); }}><StartupInstallationsLink onOpen={() => setOpen(false)} /></span>}
 +            </div>
-+            <p className="text-xs text-text-muted">{effectiveMode === 'restart' ? 'Only an explicitly started restart Beta pilot uses this rule.' : 'Manual updates and ordinary pilots keep their own reviewed settings.'} Current and queued packages do not change.</p>
-+            {data?.shared && <dl className="divide-y divide-overlay/10 text-sm">
-+              <div className="flex justify-between gap-3 py-3"><dt className="text-text-muted">Intune delivery</dt><dd className="text-right font-medium text-text-primary">When Intune runs the assignment<span className="block text-xs font-normal text-text-muted">No fixed computer installation time</span></dd></div>
-+            </dl>}
-+            <div className="flex flex-wrap gap-4 text-xs"><Link href="/dashboard/inventory" className="text-accent-cyan hover:underline">Open Inventory for install results</Link><Link href="/dashboard/help#automatic-installation-policy" target="_blank" rel="noopener noreferrer" className="text-accent-cyan hover:underline">Automatic installation guide<span className="sr-only"> (opens in a new tab)</span></Link>{!appId && <StartupInstallationsLink onOpen={() => setOpen(false)} />}</div>
 +            {appId && draft.mode === 'restart' && !inherit && !dirty && stored?.mode === 'restart' && stored.restartPilot && (intuneAppId ? <RestartPilotStart wingetId={appId} appId={intuneAppId} groupId={stored.restartPilot.groupId} groupName={stored.restartPilot.groupName} /> : <p className="text-sm text-text-muted">Open the app workspace to start the saved restart Beta pilot.</p>)}
-+            {action.error && <p role="alert" className="text-sm text-status-error">{action.error.message}</p>}
 +          </div>
 +          <DialogFooter className="flex-col items-stretch">
++            {action.error && <p role="alert" className="text-sm text-status-error">{action.error.message}</p>}
++            {!saved && <p role="status" className="text-xs text-text-secondary">{dirty ? 'Unsaved changes · ' : ''}{installationPolicySummary(inherit && data?.shared ? data.shared : draft)}</p>}
 +            {saved && <p role="status" className="text-sm text-status-success">{saveMessage}</p>}
-+            <div className="flex justify-end gap-3"><Button variant={saved ? 'default' : 'ghost'} disabled={action.isPending} onClick={() => setOpen(false)}>{saved ? 'Done' : 'Close'}</Button>{!saved && <Button disabled={action.isPending || invalidRestart || !dirty} onClick={() => action.mutate({ action: selected && inherit ? 'inherit' : 'save', appId: selected, policy: draft }, { onSuccess: () => setSaved(true) })}>{action.isPending ? 'Saving…' : selected ? inherit ? 'Use shared policy' : 'Save for this app' : 'Save shared policy'}</Button>}</div>
++            <div className="flex flex-wrap justify-end gap-3">
++              <Button variant={saved ? 'default' : 'ghost'} disabled={action.isPending} onClick={close}>{saved ? 'Done' : 'Close'}</Button>
++              {!saved && (!inherit || dirty) && <Button disabled={action.isPending || invalidRestart || !dirty}
++                onClick={() => action.mutate({ action: inherit ? 'inherit' : 'save', appId: selected, policy: draft }, { onSuccess: () => setSaved(true) })}>
++                {action.isPending ? 'Saving…' : selected ? inherit ? 'Use shared policy' : 'Save for this app' : 'Save shared policy'}
++              </Button>}
++            </div>
 +          </DialogFooter>
 +        </DialogContent>
 +      </Dialog>;
 +  if (compact) return editor;
-+  if (appId) return <StatusStripRow label={HOW_UPDATES_INSTALL} summary={isLoading ? 'Loading…' : sharedSummary} action={editor}>
++  const summary = isLoading ? 'Loading…' : <>{sharedSummary}{!appId && exceptions.length > 0 && <> · {appExceptionCount(exceptions.length)}</>}</>;
++  return <StatusStripRow label={`${HOW_UPDATES_INSTALL}:`} summary={summary} action={editor}>
 +    {error && <p role="alert" className="text-sm text-status-error">{error.message}</p>}
 +  </StatusStripRow>;
-+  // App updates' 2-column card: title + Edit action on top, shared rule and exception count cleanly underneath.
-+  return <section aria-label={HOW_UPDATES_INSTALL} className="min-w-0 space-y-2">
-+    <div className="flex flex-wrap items-start justify-between gap-2 text-sm">
-+      <h3 className="font-medium text-text-primary">{HOW_UPDATES_INSTALL}:</h3>
-+      {editor}
-+    </div>
-+    <p className="text-sm text-text-secondary break-words">{isLoading ? 'Loading…' : sharedSummary}{!isLoading && exceptions.length > 0 && <>{' · '}<span className="whitespace-nowrap">{appExceptionCount(exceptions.length)}</span></>}</p>
-+    {error && <p role="alert" className="text-sm text-status-error">{error.message}</p>}
-+  </section>;
 +}
 +
 +/** Reuses the shared query cache so cards name their actual inherited rule. */
@@ -1901,11 +2024,20 @@ index 000000000..788b92dca
 +  return <p className="pl-5 text-xs text-text-secondary"><span className="font-medium">{exception ? 'App exception' : 'Shared policy'}:</span> {installationPolicySummary(exception ?? data.shared)}. Applies to the next automatic release.</p>;
 +}
 +
++function RestartWindowNotice() {
++  const blocked = usePilotWindowReason();
++  return blocked && <p role="status" className="text-sm text-status-warning">{blocked} You can still save the rule.</p>;
++}
++
 +function RestartPilotStart({ wingetId, appId, groupId, groupName }: { wingetId: string; appId: string; groupId: string; groupName: string }) {
 +  const { data, action } = usePilots();
 +  if (!data?.supported) return <p className="text-sm text-text-muted">Starting a pilot requires supported SQLite and GitHub packaging mode.</p>;
 +  const active = data.pilots.some(row => row.winget_id.toLowerCase() === wingetId.toLowerCase() && row.phase !== 'complete');
-+  return <div className="space-y-2 border-t border-overlay/10 pt-3"><p className="text-sm text-text-secondary">Saved target: <strong>{groupName}</strong>. Only this pilot group receives the restart Beta package as Required. Existing wider assignments remain on the previous version.</p><Button disabled={active || action.isPending} onClick={() => action.mutate({ action: 'start', wingetId, appId, groupId, installationMode: 'restart' })}>{action.isPending ? 'Starting pilot…' : active ? 'Pilot already active' : 'Start restart Beta pilot'}</Button>{action.error && <p role="alert" className="text-sm text-status-error">{action.error.message}</p>}{action.isSuccess && <p role="status" className="text-sm text-status-success">Pilot requested. Review its actual deployment and install results in App updates.</p>}</div>;
++  return <div className="space-y-2 border-t border-overlay/10 pt-3">
++    <p className="text-sm text-text-secondary">Saved target: <strong>{groupName}</strong>. Only this pilot group receives the restart Beta package as Required. Existing wider assignments remain on the previous version.</p>
++    {active ? <p>Pilot already active</p> : <PilotStartConfirmation key={groupId} action={action} wingetId={wingetId} appId={appId} groupId={groupId} restart />}
++    {action.error && <p role="alert" className="text-sm text-status-error">{action.error.message}</p>}
++  </div>;
 +}
 diff --git a/components/hrm/StartupInstallChoice.tsx b/components/hrm/StartupInstallChoice.tsx
 new file mode 100644
@@ -2589,13 +2721,22 @@ index 000000000..af0b65064
 +});
 diff --git a/lib/hrm/__tests__/rollout-workspace.test.ts b/lib/hrm/__tests__/rollout-workspace.test.ts
 new file mode 100644
-index 000000000..27f2feb16
+index 000000000..61a3553c7
 --- /dev/null
 +++ b/lib/hrm/__tests__/rollout-workspace.test.ts
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,58 @@
 +import { expect, it } from 'vitest';
-+import { appWorkspaceUrl, attemptWorkspaceId, conciseInstallationSummary, effectiveInstallationRule, formatRestartBehavior, savedInstallationSummary } from '../rollout-workspace';
++import { appWorkspaceUrl, attemptWorkspaceId, audienceDiffers, conciseInstallationSummary, effectiveInstallationRule, formatRestartBehavior, savedInstallationSummary } from '../rollout-workspace';
 +import { nextVersionCheck } from '../version-check';
++it('compares audience by identity, intent and filter, ignoring order and display names', () => {
++  const group = { id: '1', intent: 'required', settings: null, target: { '@odata.type': '#microsoft.graph.groupAssignmentTarget', groupId: 'ABC', deviceAndAppManagementAssignmentFilterId: 'f', deviceAndAppManagementAssignmentFilterType: 'include' } } as const;
++  const users = { id: '2', intent: 'available', settings: null, target: { '@odata.type': '#microsoft.graph.allLicensedUsersAssignmentTarget' } } as const;
++  const saved = { type: 'group', intent: 'required', groupId: 'abc', groupName: 'New name', filterId: 'f', filterType: 'include' } as const;
++  expect(audienceDiffers([group, users], [{ type: 'allUsers', intent: 'available' }, saved])).toBe(false);
++  expect(audienceDiffers([group], [{ ...saved, filterType: 'exclude' }])).toBe(true);
++  expect(audienceDiffers([group], [{ ...saved, intent: 'available' }])).toBe(true);
++  expect(audienceDiffers([group], [{ type: 'allDevices', intent: 'required' }])).toBe(true);
++});
 +it('links failed updates by exact source identity without guessing names or conflicting IDs',()=>{
 + const a='11111111-1111-4111-8111-111111111111',b='22222222-2222-4222-8222-222222222222';
 + expect(attemptWorkspaceId({package_config:{sourceIntuneAppId:a}})).toBe(a);
@@ -2935,13 +3076,27 @@ index 000000000..c907b9d4a
 +export const startupPilotValidated = () => process.env.HRM_STARTUP_PILOT_CAPABILITY === 'natural-boot-v1';
 diff --git a/lib/hrm/rollout-workspace.ts b/lib/hrm/rollout-workspace.ts
 new file mode 100644
-index 000000000..5216fda5c
+index 000000000..839b426d9
 --- /dev/null
 +++ b/lib/hrm/rollout-workspace.ts
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,68 @@
 +import type { PSADTConfig } from '@/types/psadt';
++import type { IntuneAppAssignment } from '@/types/inventory';
++import type { PackageAssignment } from '@/types/upload';
 +import type { InstallationPolicy } from './installation-policy';
 +import { GUID } from './app-insights';
++
++export function audienceDiffers(current: IntuneAppAssignment[], saved: PackageAssignment[]): boolean {
++  if (current.length !== saved.length) return true;
++  const key = (type: string, intent: string, group?: string, filter?: string | null, mode?: string | null) =>
++    [type, intent, group, filter, filter ? mode : ''].join('|').toLowerCase();
++  const live = current.map(({ target, intent }) => key(
++    target['@odata.type'].replace(/^#microsoft\.graph\./, '').replace(/AssignmentTarget$/, '').replace(/^allLicensedUsers$/, 'allUsers'),
++    intent, target.groupId, target.deviceAndAppManagementAssignmentFilterId, target.deviceAndAppManagementAssignmentFilterType,
++  )).sort();
++  const next = saved.map(row => key(row.type, row.intent, row.groupId, row.filterId, row.filterType)).sort();
++  return live.some((value, i) => value !== next[i]);
++}
 +
 +export function attemptWorkspaceId(job: { intune_app_id?: string | null; package_config?: unknown }): string | null {
 +  if (job.intune_app_id && GUID.test(job.intune_app_id)) return job.intune_app_id;
@@ -5197,10 +5352,10 @@ index 000000000..b0ac10ef1
 +}
 diff --git a/components/hrm/EditAssignments.test.ts b/components/hrm/EditAssignments.test.ts
 new file mode 100644
-index 000000000..4a9bf2b26
+index 000000000..6c3d4b39c
 --- /dev/null
 +++ b/components/hrm/EditAssignments.test.ts
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,147 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -5254,6 +5409,7 @@ index 000000000..4a9bf2b26
 +});
 +it('says so when the app has no groups', async () => {
 +  await mount([]);
++  expect(node.querySelector('details')!.open).toBe(true);
 +  expect(node.querySelector('[aria-label="Groups on this app"]')!.textContent).toContain('No groups. No computer gets this app.');
 +});
 +it('adds a group only after a review that names the app, version, group and choice', async () => {
@@ -5282,6 +5438,8 @@ index 000000000..4a9bf2b26
 +});
 +it('locks every other control while a change is under review, and Cancel sends nothing', async () => {
 +  await mount(); await click('Remove Pilot computers');
++  expect(document.activeElement).toBe(reviewBox());
++  expect(button('Remove Pilot computers')!.closest('[hidden]')).not.toBeNull();
 +  for (const label of ['Remove All staff computers', 'Switch All staff computers to Required', 'Review change', 'Choose group in customer']) expect(button(label)!.disabled, label).toBe(true);
 +  expect(node.querySelector('select')!.disabled).toBe(true);
 +  await click('Cancel');
@@ -5347,12 +5505,12 @@ index 000000000..4a9bf2b26
 +});
 diff --git a/components/hrm/EditAssignments.tsx b/components/hrm/EditAssignments.tsx
 new file mode 100644
-index 000000000..39bcebbd7
+index 000000000..f66c9b083
 --- /dev/null
 +++ b/components/hrm/EditAssignments.tsx
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,159 @@
 +'use client';
-+import { useRef, useState } from 'react';
++import { useEffect, useRef, useState } from 'react';
 +import { useQueryClient } from '@tanstack/react-query';
 +import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 +import { useMspOptional } from '@/hooks/useMspOptional';
@@ -5385,16 +5543,29 @@ index 000000000..39bcebbd7
 +  const controlled = openProp !== undefined;
 +  const open = controlled ? openProp : openState;
 +  const setOpen = (value: boolean) => { if (controlled) onOpenChange?.(value); else setOpenState(value); };
-+  return <Dialog open={open} onOpenChange={setOpen}>{!controlled && <DialogTrigger asChild><Button size="sm" variant="outline">{EDIT_GROUPS}</Button></DialogTrigger>}<DialogContent side="right" onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus(); }}><DialogHeader className="pr-12"><DialogTitle>{EDIT_GROUPS}</DialogTitle><DialogDescription>Who gets this version in Intune. Each change is checked with Intune before it is saved. No new package is made.</DialogDescription></DialogHeader><div className="flex-1 min-h-0 overflow-y-auto p-6">{open && <LiveEditor key={`${appId}:${tenantId}`} appId={appId} tenantId={tenantId} onSaved={onSaved} />}</div></DialogContent></Dialog>;
++  return <Dialog open={open} onOpenChange={setOpen}>
++    {!controlled && <DialogTrigger asChild><Button size="sm" variant="outline">{EDIT_GROUPS}</Button></DialogTrigger>}
++    <DialogContent side="right" onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus(); }}>
++      <DialogHeader className="pr-12">
++        <DialogTitle>{EDIT_GROUPS}</DialogTitle>
++        <DialogDescription>Review one change at a time before saving it to Intune. No new package is made.</DialogDescription>
++      </DialogHeader>
++      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
++        {open && <LiveEditor key={`${appId}:${tenantId}`} appId={appId} tenantId={tenantId} onSaved={onSaved} />}
++      </div>
++    </DialogContent>
++  </Dialog>;
 +}
 +function LiveEditor({ appId, tenantId, onSaved }: { appId: string; tenantId?: string | null; onSaved?: () => void }) {
 +  const details = useAppDetails(appId);
 +  const app = details.data?.app;
 +  if (!app) return details.error ? <p role="alert" className="text-sm text-status-error">Could not read this app&apos;s groups from Intune. Close this panel and try again.</p> : <p role="status" className="text-sm text-text-secondary">Reading the groups from Intune…</p>;
-+  return <AssignmentEditor appId={appId} tenantId={tenantId} rows={(app.assignments ?? []) as unknown as GraphAssignment[]} names={app.assignmentGroupNames ?? {}} onSaved={onSaved} />;
++  if (!app.assignments) return <p role="alert">Groups unavailable. Refresh Inventory before editing.</p>;
++  return <AssignmentEditor appId={appId} tenantId={tenantId} rows={app.assignments as unknown as GraphAssignment[]}
++    appLabel={`${app.displayName} · ${app.displayVersion || 'Version unavailable'}`} names={app.assignmentGroupNames ?? {}} onSaved={onSaved} />;
 +}
 +
-+export function AssignmentEditor({ appId, tenantId, rows = [], names = {}, onSaved }: { appId: string; tenantId?: string | null; rows?: GraphAssignment[]; names?: Record<string, string>; onSaved?: () => void }) {
++export function AssignmentEditor({ appId, appLabel, tenantId, rows = [], names = {}, onSaved }: { appId: string; appLabel?: string; tenantId?: string | null; rows?: GraphAssignment[]; names?: Record<string, string>; onSaved?: () => void }) {
 +  const { getAccessToken } = useMicrosoftAuth();
 +  const client = useQueryClient();
 +  const [group, setGroup] = useState<PilotGroupSelection | null>(null);
@@ -5406,9 +5577,15 @@ index 000000000..39bcebbd7
 +  const running = useRef(false);
 +  const [error, setError] = useState('');
 +  const [message, setMessage] = useState('');
++  const reviewPanel = useRef<HTMLElement>(null);
++  const trigger = useRef<HTMLElement | null>(null);
++  useEffect(() => {
++    if (review) reviewPanel.current?.focus();
++  }, [review]);
 +  const reset = () => { setReview(null); setPending(null); setConfirmNoGroups(false); };
 +  async function run(action: 'review' | 'save', change: Change) {
 +    if (running.current) return;
++    if (action === 'review') trigger.current = document.activeElement as HTMLElement;
 +    running.current = true; setBusy(true); setError(''); setMessage('');
 +    try {
 +      const token = await getAccessToken();
@@ -5435,8 +5612,8 @@ index 000000000..39bcebbd7
 +  const locked = busy || !!review;
 +  const summary = !review || !pending ? '' : pending.change === 'add' ? `Add ${review.groupName} as ${review.intent === 'required' ? 'Required' : 'Available for enrolled devices'}`
 +    : pending.change === 'remove' ? `Remove ${review.group} (${review.from})` : `Switch ${review.group} from ${review.from} to ${review.to}`;
-+  return <div className="space-y-6 text-sm text-text-secondary">
-+    {review && pending && <section aria-label="Change review" className="space-y-3 rounded-lg border border-accent-cyan/40 bg-accent-cyan/5 p-4">
++  return <div className="space-y-4 break-words text-sm text-text-secondary">
++    {review && pending && <section ref={reviewPanel} tabIndex={-1} aria-label="Change review" className="space-y-3 rounded-lg border border-accent-cyan/40 bg-accent-cyan/5 p-4">
 +      <h3 className="font-semibold text-text-primary">Check this change</h3>
 +      <p className="text-[15px] font-medium text-text-primary">{summary}</p>
 +      <p>App: <strong className="text-text-primary">{review.appName}</strong> · version <strong className="text-text-primary">{review.version || 'not reported'}</strong></p>
@@ -5446,16 +5623,22 @@ index 000000000..39bcebbd7
 +      {!!review.dropped?.length && <p className="text-status-warning">Not kept: {review.dropped.join('; ')}.</p>}
 +      {pending.change !== 'add' && (review.remaining?.length ? <p>Not changed: {review.remaining.join(', ')}.</p> : <p>No other groups are on this app.</p>)}
 +      {review.leavesNoGroups && <label className="flex items-start gap-3 rounded-md border border-status-warning/40 bg-status-warning/10 p-3 font-medium text-text-primary"><input type="checkbox" className="mt-1 h-4 w-4" checked={confirmNoGroups} disabled={busy} onChange={e => setConfirmNoGroups(e.target.checked)} /><span>This is the last group. No computer will get this app. Remove it anyway.</span></label>}
-+      <div className="flex flex-wrap gap-3"><Button disabled={busy || (!!review.leavesNoGroups && !confirmNoGroups)} onClick={() => void run('save', pending)}>{busy ? 'Saving…' : 'Save to Intune'}</Button><Button variant="outline" disabled={busy} onClick={() => { reset(); setMessage(''); }}>Cancel</Button></div>
++      <div className="flex flex-wrap justify-end gap-3">
++        <Button variant="outline" disabled={busy} onClick={() => { reset(); setMessage(''); requestAnimationFrame(() => trigger.current?.focus()); }}>Cancel</Button>
++        <Button disabled={busy || (!!review.leavesNoGroups && !confirmNoGroups)} onClick={() => void run('save', pending)}>{busy ? 'Saving…' : 'Save to Intune'}</Button>
++      </div>
 +    </section>}
 +    {error && <p role="alert" className="font-medium text-status-error">{error}</p>}{message && <p role="status" className="font-medium text-status-success">{message}</p>}
 +
++    {busy && !review && <p role="status">Checking Intune…</p>}
++    <div hidden={!!review} className="space-y-4">
++    {appLabel && <p>{appLabel}</p>}
 +    <section aria-label="Groups on this app" className="space-y-2">
 +      <h3 className="text-base font-semibold text-text-primary">Groups on this app</h3>
 +      {rows.length === 0 ? <p>No groups. No computer gets this app.</p> : <ul className="divide-y divide-overlay/10 rounded-lg border border-overlay/10">{rows.map((row, index) => {
 +        const name = targetName(row, names), cannotRemove = removeProblem(row), cannotSwitch = switchProblem(row);
 +        const other = row.intent === 'required' ? 'available' : 'required';
-+        return <li key={row.id ?? index} className="space-y-2 px-4 py-3">
++        return <li key={row.id ?? index} className="flex flex-wrap items-center justify-between gap-2 px-3 py-3">
 +          <p className="text-[15px] text-text-primary"><span className="font-medium">{name}</span> · {!isExclusion(row) && (row.intent === 'required' || row.intent === 'available') ? <Term term={row.intent}>{intentLabel(row.intent)}</Term> : typeLabel(row)}</p>
 +          {cannotRemove ? <p className="text-xs text-text-muted">{cannotRemove}</p> : <div className="flex flex-wrap items-center gap-2">
 +            {!cannotSwitch && <Button size="sm" variant="outline" disabled={locked} aria-label={`Switch ${name} to ${intentLabel(other)}`} onClick={() => void run('review', { change: 'switch', assignmentId: row.id!, intent: other })}>Switch to {intentLabel(other)}</Button>}
@@ -5466,49 +5649,60 @@ index 000000000..39bcebbd7
 +      })}</ul>}
 +    </section>
 +
-+    <section aria-label="Add a group" className="space-y-3">
-+      <h3 className="text-base font-semibold text-text-primary">Add a group</h3>
++    <details open={!rows.length} className="space-y-3 rounded-lg border border-overlay/10 bg-bg-elevated p-3">
++      <summary className="cursor-pointer font-medium text-accent-cyan">Add a group</summary>
 +      <PilotGroupPicker selected={group} onSelect={value => { setGroup(value); setMessage(''); }} disabled={locked} label="Find an Entra group" tenantId={tenantId} />
 +      <label className="block font-medium text-text-primary">Required or Available<select className="mt-2 block w-full rounded-lg border border-overlay/20 bg-bg-elevated p-2" value={intent} disabled={locked} onChange={event => { setIntent(event.target.value); setMessage(''); }}><option value="required">Required</option><option value="available">Available for enrolled devices</option></select></label>
 +      <p>{intent === 'required' ? <><Term term="required">Required</Term>: Intune installs this app on eligible computers in the group.</> : <><Term term="available">Available</Term>: staff with enrolled computers can choose this app in Company Portal.</>}</p>
-+      <div><Button disabled={locked || !group} onClick={() => group && void run('review', { change: 'add', groupId: group.id, intent })}>{busy && !review ? 'Checking Intune…' : 'Review change'}</Button></div>
-+    </section>
++      <Button disabled={locked || !group} onClick={() => group && void run('review', { change: 'add', groupId: group.id, intent })}>Review change</Button>
++    </details>
 +
-+    <ul className="list-disc space-y-1 border-t border-overlay/10 pl-5 pt-4">
++    <details>
++      <summary className="cursor-pointer font-medium text-text-primary">What changing groups does</summary>
++      <ul className="mt-2 list-disc space-y-1 pl-5">
 +      <li>One change at a time. Groups you do not change keep their filters, install dates and settings.</li>
 +      <li>A new group has no filter, no install dates (it starts as soon as possible) and all notifications. Set its dates afterwards in Install dates.</li>
 +      <li>Exclusions, Uninstall groups and groups that come from another assignment can only be changed in Intune.</li>
-+    </ul>
++      </ul>
++    </details>
++    </div>
 +  </div>;
 +}
 diff --git a/components/hrm/LatestAppAttempt.tsx b/components/hrm/LatestAppAttempt.tsx
 new file mode 100644
-index 000000000..c51d570dd
+index 000000000..f3d240076
 --- /dev/null
 +++ b/components/hrm/LatestAppAttempt.tsx
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,23 @@
 +'use client';
 +import Link from 'next/link';
 +import type { AppAttempt } from '@/lib/hrm/app-insights';
 +
 +export function LatestAppAttempt({ attempt, loading, error, supported }: { attempt: AppAttempt | null | undefined; loading?: boolean; error?: boolean; supported?: boolean }) {
-+  return <section className="rounded-xl border border-overlay/10 bg-bg-surface p-5 sm:p-6 space-y-3" aria-label="Latest deployment attempt">
-+    <h2 className="text-lg font-semibold text-text-primary">Latest deployment attempt</h2>
-+    {loading ? <p role="status">Loading deployment attempt…</p> : error ? <p role="alert">Could not read deployment attempts. Refresh before relying on this history.</p> : supported === false ? <p>Attempt history is unavailable on this database.</p> : !attempt ? <p className="text-sm text-text-secondary">No recorded attempt is linked to this exact Intune copy.</p> : <>
-+      <p className="text-sm text-text-primary">Version {attempt.version} · {attempt.status.replaceAll('_', ' ')} · {new Date(attempt.createdAt).toLocaleString(undefined,{timeZoneName:'short'})}</p>
++  if (loading) return <p role="status">Loading deployment attempt…</p>;
++  if (error) return <p role="alert">Could not read deployment attempts. Refresh before relying on this history.</p>;
++  if (supported === false) return <p>Attempt history is unavailable on this database.</p>;
++  if (!attempt) return <p>No recorded attempt is linked to this Intune copy.</p>;
++  const failed = attempt.status === 'failed' || attempt.status === 'qa_failed' || Boolean(attempt.errorCode || attempt.errorMessage);
++  const status = attempt.status === 'deployed' ? 'Uploaded to Intune' : attempt.status === 'qa_failed' ? 'QA failed' : attempt.status.replaceAll('_', ' ');
++  return <details key={attempt.id} open={failed} className="space-y-2 break-words">
++    <summary className="cursor-pointer">
++      <span className="font-medium text-text-primary">Latest deployment attempt</span>{' · '}
++      <span className={failed ? 'text-status-error' : ''}>Version {attempt.version} · {status}</span>
++      {' · '}{new Date(attempt.createdAt).toLocaleString(undefined,{timeZoneName:'short'})}
++    </summary>
 +      <p className="text-xs text-text-muted" title={attempt.id}>Support ID: {attempt.id.slice(0, 8)} · {attempt.automatic ? 'Automatic update' : 'Deployment attempt'} · {attempt.owned ? 'Your record' : 'Another account’s record'}</p>
 +      {(attempt.errorCode || attempt.errorMessage) && <p className="break-words text-sm text-status-warning">{attempt.errorCode && <span className="font-mono">{attempt.errorCode}: </span>}{attempt.errorMessage}</p>}
-+      <p className="text-sm text-text-secondary">A package attempt is separate from the version in Intune and reported installations below.</p>
-+      {attempt.archived ? <p className="text-sm text-text-secondary">Archived from deployment history. Retained here as audit evidence; no retry is started.</p> : <Link href={`/dashboard/uploads?scope=${attempt.owned ? 'mine' : 'tenant'}`} className="text-sm text-accent-cyan hover:underline">{attempt.owned ? 'Open your recent deployment history' : 'Open recent tenant history'}</Link>}
-+    </>}
-+  </section>;
++      <p>A deployment attempt is separate from the version in Intune and its install results.</p>
++      {attempt.archived ? <p className="text-sm text-text-secondary">Archived from deployment history. Retained here as audit evidence; no retry is started.</p> : <Link href={`/dashboard/uploads?jobs=${encodeURIComponent(attempt.id)}&scope=${attempt.owned ? 'mine' : 'tenant'}`} className="text-sm text-accent-cyan hover:underline">View deployment</Link>}
++  </details>;
 +}
 diff --git a/components/hrm/LatestAppAttempt.test.ts b/components/hrm/LatestAppAttempt.test.ts
 new file mode 100644
-index 000000000..c0013c1ff
+index 000000000..ec0c573b9
 --- /dev/null
 +++ b/components/hrm/LatestAppAttempt.test.ts
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,32 @@
 +import {createElement} from 'react';
 +import {renderToStaticMarkup} from 'react-dom/server';
 +import {it,expect,vi} from 'vitest';
@@ -5517,7 +5711,20 @@ index 000000000..c0013c1ff
 +const attempt={id:'12345678-full',version:'2',status:'failed',createdAt:'2026-01-01T12:00:00Z',archived:false,owned:false,errorCode:'EXPIRED_ASSIGNMENT_DEADLINE_REVIEW_REQUIRED',errorMessage:'Unsupported assignment settings.'};
 +it('keeps a failed update separate from installation and links to the authorized tenant scope',()=>{
 + const html=renderToStaticMarkup(createElement(LatestAppAttempt,{attempt}));
++ expect(html).toMatch(/<details[^>]* open/);
++ expect(html).toContain('/dashboard/uploads?jobs=12345678-full&amp;scope=tenant');
 + expect(html).toContain('Version 2');expect(html).toContain('Unsupported assignment settings');expect(html).toContain('separate from');expect(html).toContain('scope=tenant');expect(html).not.toContain('Retry safely');
++});
++it('opens QA failures even without an error and links the full owned job ID',()=>{
++ const html=renderToStaticMarkup(createElement(LatestAppAttempt,{attempt:{...attempt,id:'a&b',owned:true,status:'qa_failed',errorCode:null,errorMessage:null}}));
++ expect(html).toMatch(/<details[^>]* open/);
++ expect(html).toContain('QA failed');
++ expect(html).toContain('/dashboard/uploads?jobs=a%26b&amp;scope=mine');
++});
++it('keeps a successful version visible with its support information collapsed',()=>{
++ const html=renderToStaticMarkup(createElement(LatestAppAttempt,{attempt:{...attempt,status:'deployed',errorCode:null,errorMessage:null}}));
++ expect(html).toMatch(/<summary[^>]*>.*Version 2 · Uploaded to Intune.*<\/summary>/);
++ expect(html).not.toMatch(/<details[^>]* open/);
 +});
 +it('does not link archived audit evidence to a history card that is no longer visible',()=>{
 + const html=renderToStaticMarkup(createElement(LatestAppAttempt,{attempt:{...attempt,archived:true}}));
@@ -6083,7 +6290,7 @@ index 000000000..cdcf83567
 +});
 diff --git a/components/hrm/TimingFields.tsx b/components/hrm/TimingFields.tsx
 new file mode 100644
-index 000000000..7b1c51451
+index 000000000..cbbefd120
 --- /dev/null
 +++ b/components/hrm/TimingFields.tsx
 @@ -0,0 +1,61 @@
@@ -6095,7 +6302,7 @@ index 000000000..7b1c51451
 +import { Term } from './Term';
 +
 +const fieldLabel = 'block text-sm font-medium text-text-primary';
-+const hint = 'mt-1.5 text-sm leading-relaxed text-text-secondary';
++const hint = 'mt-1 text-sm text-text-secondary';
 +const inputClass = 'mt-1.5 w-full min-w-0 rounded-lg border border-overlay/15 bg-bg-elevated px-3 py-2 text-[15px] text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan';
 +const RESTART_FIELDS = [
 +  { key: 'gracePeriodInMinutes', label: 'Grace period' },
@@ -6124,19 +6331,19 @@ index 000000000..7b1c51451
 +        <label className={fieldLabel}><Term term="availableFrom">Available from</Term>
 +          <input aria-label="Available from" type="datetime-local" className={inputClass} value={timingInput(time?.startDateTime)} onChange={e => setTime({ startDateTime: timingTimestamp(e.target.value) })} />
 +        </label>
-+        <p className={hint}>Leave blank to make it available right away. Required apps start downloading from this date. Available apps appear in Company Portal from this date.</p>
++        <p className={hint}>{intent === 'required' ? 'Downloads can start then.' : 'The app appears in Company Portal then.'} Leave blank for immediate availability.</p>
 +      </div>
 +      {intent === 'required' && <div>
 +        <label className={fieldLabel}><Term term="mustInstallBy">Must install by</Term>
 +          <input aria-label="Must install by" type="datetime-local" className={inputClass} value={timingInput(time?.deadlineDateTime)} onChange={e => setTime({ deadlineDateTime: timingTimestamp(e.target.value) })} />
 +        </label>
-+        <p className={hint}>Intune calls this the installation deadline. Leave blank to install as soon as it is available. If another group has an earlier deadline, the earlier one wins.</p>
++        <p className={hint}>Intune calls this the installation deadline. Leave blank to install when available. The earliest group deadline wins.</p>
 +      </div>}
 +
 +      <div className="space-y-3 rounded-lg border border-overlay/10 p-4">
 +        <label className="flex items-start gap-3 text-[15px] font-medium text-text-primary">
 +          <input type="checkbox" className="mt-1 h-4 w-4" aria-label="Restart grace period" checked={!!restart} disabled={!restartSupported && !restart} onChange={e => { onChange({ ...value, restartSettings: e.target.checked ? { gracePeriodInMinutes: 1440, countdownDisplayBeforeRestartInMinutes: 15, restartNotificationSnoozeDurationInMinutes: 240 } : null }); }} />
-+          <span><Term term="restartGrace">Restart grace period</Term><span className="block text-sm font-normal leading-relaxed text-text-secondary">Gives people time before Intune restarts the computer after installing. It cannot stop a restart the installer forces itself.</span></span>
++          <span><Term term="restartGrace">Restart grace period</Term><span className="block text-sm font-normal text-text-secondary">Delays an Intune restart. The installer can still force a restart.</span></span>
 +        </label>
 +        {!restartSupported && <p className="text-sm text-text-secondary">{restartUnsupportedNote}</p>}
 +        {restart && <p className="text-sm text-text-secondary">All in minutes. Countdown and snooze can't be longer than the grace period. A snooze of 0 turns snooze off.</p>}
@@ -6771,15 +6978,25 @@ index 000000000..11b539f83
 +});
 diff --git a/app/(app)/dashboard/inventory/[appId]/page.tsx b/app/(app)/dashboard/inventory/[appId]/page.tsx
 new file mode 100644
-index 000000000..4a8c8f4d9
+index 000000000..327de71d5
 --- /dev/null
 +++ b/app/(app)/dashboard/inventory/[appId]/page.tsx
-@@ -0,0 +1,8 @@
-+'use client';
-+import { useParams } from 'next/navigation';
+@@ -0,0 +1,18 @@
 +import { AppWorkspace } from '@/components/hrm/AppWorkspace';
++import { INVENTORY_PATH } from '@/lib/hrm/inventory-link';
 +
-+export default function AppWorkspacePage() {
-+  const { appId } = useParams<{ appId: string }>();
-+  return <AppWorkspace appId={appId} />;
++export default async function AppWorkspacePage({ params, searchParams }: {
++  params: Promise<{ appId: string }>;
++  searchParams: Promise<Record<string, string | string[] | undefined>>;
++}) {
++  const { appId } = await params;
++  const search = await searchParams;
++  const query = new URLSearchParams();
++  if (search.focus === appId) {
++    for (const key of ['q', 'publisher', 'sort', 'order', 'attention', 'focus']) {
++      const value = search[key];
++      if (typeof value === 'string') query.set(key, value);
++    }
++  }
++  return <AppWorkspace appId={appId} inventoryHref={query.size ? `${INVENTORY_PATH}?${query}` : INVENTORY_PATH} />;
 +}
