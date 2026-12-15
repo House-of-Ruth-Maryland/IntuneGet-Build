@@ -16,10 +16,10 @@ index 13c7c31f8..34e7b2627 100644
    );
  }
 diff --git a/app/(app)/dashboard/apps/page.tsx b/app/(app)/dashboard/apps/page.tsx
-index f818738c1..246e51c23 100644
+index f818738c1..89a0bda22 100644
 --- a/app/(app)/dashboard/apps/page.tsx
 +++ b/app/(app)/dashboard/apps/page.tsx
-@@ -1,8 +1,10 @@
+@@ -1,8 +1,11 @@
  'use client';
  
  import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -27,25 +27,34 @@ index f818738c1..246e51c23 100644
  import { T, Var } from "gt-next";
  import { useSearchParams } from 'next/navigation';
 +import { useNewVersionPrefill } from '@/hooks/useNewVersionPrefill';
++import type { NewVersionPrefill } from '@/lib/hrm/new-version';
  import Link from 'next/link';
  import {
    Package,
-@@ -107,6 +109,14 @@ export default function AppCatalogPage() {
+@@ -105,8 +108,20 @@ export default function AppCatalogPage() {
+   const [isSortSectionOpen, setIsSortSectionOpen] = useState(true);
+   const [isCategoriesSectionOpen, setIsCategoriesSectionOpen] = useState(true);
  
-   // Custom app modal state
-   const [isCustomAppModalOpen, setIsCustomAppModalOpen] = useState(false);
+-  // Custom app modal state
+-  const [isCustomAppModalOpen, setIsCustomAppModalOpen] = useState(false);
 +  // HRM patch 0015: /dashboard/apps?newVersionOf=<job> opens the custom app form for its next version.
 +  const [newVersionOf] = useState(() => searchParams.get('newVersionOf'));
 +  // HRM patch 0020: ?newVersionOfApp=<Intune app> comes from App updates with a new GitHub release filled in.
 +  const [newVersionOfApp] = useState(() => searchParams.get('newVersionOfApp'));
-+  const { data: newVersionPrefill } = useNewVersionPrefill(newVersionOf, newVersionOfApp);
++  // Consume the link once. A late fetch must never turn a fresh form into a replacement.
++  const [customForm, setCustomForm] = useState<'pending' | 'closed' | 'add' | NewVersionPrefill>(
++    newVersionOf || newVersionOfApp ? 'pending' : 'closed'
++  );
++  const { data: newVersionPrefill } = useNewVersionPrefill(
++    customForm === 'pending' ? newVersionOf : null, customForm === 'pending' ? newVersionOfApp : null
++  );
 +  useEffect(() => {
-+    if (newVersionPrefill) setIsCustomAppModalOpen(true);
++    if (newVersionPrefill) setCustomForm(current => current === 'pending' ? newVersionPrefill : current);
 +  }, [newVersionPrefill]);
  
    // Bulk selection state
    const [isBulkSelectMode, setIsBulkSelectMode] = useState(false);
-@@ -403,7 +413,7 @@ export default function AppCatalogPage() {
+@@ -403,7 +418,7 @@ export default function AppCatalogPage() {
        .filter((p) => selectedPackageIds.has(p.id))
        .filter((p) => !cartIds.has(`${p.id}@${p.version}`));
      if (selected.length === 0) {
@@ -54,7 +63,7 @@ index f818738c1..246e51c23 100644
        return;
      }
  
-@@ -418,7 +428,7 @@ export default function AppCatalogPage() {
+@@ -418,7 +433,7 @@ export default function AppCatalogPage() {
      setBulkProgress(null);
  
      if (result.failed.length === 0) {
@@ -63,7 +72,7 @@ index f818738c1..246e51c23 100644
      } else {
        toast.warning(
          `Added ${result.succeeded.length} of ${selected.length} apps`,
-@@ -524,7 +534,7 @@ export default function AppCatalogPage() {
+@@ -524,7 +539,7 @@ export default function AppCatalogPage() {
    const renderFilterPanel = () => (
      <div className="rounded-2xl border border-overlay/10 bg-bg-elevated p-4 shadow-soft space-y-4">
        <div className="flex items-center justify-between">
@@ -72,7 +81,7 @@ index f818738c1..246e51c23 100644
            <SlidersHorizontal className="w-4 h-4 text-accent-cyan" />
            <h3 className="text-sm font-semibold tracking-wide text-text-primary uppercase"><T>Filters</T></h3>
          </div>
-@@ -540,6 +550,7 @@ export default function AppCatalogPage() {
+@@ -540,6 +555,7 @@ export default function AppCatalogPage() {
  
        <div className="border-t border-overlay/10 pt-3 space-y-2">
          <button
@@ -80,7 +89,7 @@ index f818738c1..246e51c23 100644
            onClick={() => setIsSortSectionOpen((prev) => !prev)}
            className="w-full flex items-center justify-between text-sm font-medium text-text-primary"
          >
-@@ -551,6 +562,7 @@ export default function AppCatalogPage() {
+@@ -551,6 +567,7 @@ export default function AppCatalogPage() {
              {SORT_OPTIONS.map(({ key, label, icon: Icon }) => (
                <button
                  key={key}
@@ -88,7 +97,7 @@ index f818738c1..246e51c23 100644
                  onClick={() => handleSortChange(key)}
                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${
                    sortBy === key
-@@ -562,7 +574,6 @@ export default function AppCatalogPage() {
+@@ -562,7 +579,6 @@ export default function AppCatalogPage() {
                    <Icon className="w-4 h-4" />
                    {label}
                  </span>
@@ -96,7 +105,7 @@ index f818738c1..246e51c23 100644
                </button>
              ))}
            </div>
-@@ -571,6 +582,7 @@ export default function AppCatalogPage() {
+@@ -571,6 +587,7 @@ export default function AppCatalogPage() {
  
        <div className="border-t border-overlay/10 pt-3 space-y-2">
          <button
@@ -104,7 +113,7 @@ index f818738c1..246e51c23 100644
            onClick={() => setIsCategoriesSectionOpen((prev) => !prev)}
            className="w-full flex items-center justify-between text-sm font-medium text-text-primary"
          >
-@@ -580,6 +592,7 @@ export default function AppCatalogPage() {
+@@ -580,6 +597,7 @@ export default function AppCatalogPage() {
          {isCategoriesSectionOpen && (
            <div className="max-h-[380px] overflow-y-auto pr-1 space-y-1">
              <button
@@ -112,7 +121,7 @@ index f818738c1..246e51c23 100644
                onClick={() => handleCategoryChange(null)}
                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${
                  selectedCategory === null
-@@ -594,6 +607,7 @@ export default function AppCatalogPage() {
+@@ -594,6 +612,7 @@ export default function AppCatalogPage() {
              {(categoriesData?.categories || []).map((cat) => (
                <button
                  key={cat.category}
@@ -120,7 +129,7 @@ index f818738c1..246e51c23 100644
                  onClick={() => handleCategoryChange(cat.category)}
                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${
                    selectedCategory === cat.category
-@@ -638,14 +652,14 @@ export default function AppCatalogPage() {
+@@ -638,14 +657,14 @@ export default function AppCatalogPage() {
            <div className="absolute right-0 top-0 h-28 w-28 md:h-40 md:w-40 bg-gradient-to-bl from-accent-violet/10 via-accent-cyan/5 to-transparent blur-2xl" />
  
            <div className="relative">
@@ -138,7 +147,7 @@ index f818738c1..246e51c23 100644
                </Link>
                <span className="inline-flex items-center gap-2 rounded-full border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
                  <Package className="w-4 h-4 text-accent-cyan" />
-@@ -673,6 +687,7 @@ export default function AppCatalogPage() {
+@@ -673,6 +692,7 @@ export default function AppCatalogPage() {
  
                <div className="flex items-center gap-2 self-end lg:self-auto">
                  <button
@@ -146,7 +155,16 @@ index f818738c1..246e51c23 100644
                    ref={mobileFilterTriggerRef}
                    onClick={() => setIsMobileFiltersOpen(true)}
                    className="lg:hidden inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-overlay/10 bg-bg-surface text-sm text-text-secondary hover:text-text-primary hover:bg-overlay/5 transition-colors"
-@@ -756,19 +771,11 @@ export default function AppCatalogPage() {
+@@ -698,7 +718,7 @@ export default function AppCatalogPage() {
+
+                 {/* Custom app via installer URL */}
+                 <button
+-                  onClick={() => setIsCustomAppModalOpen(true)}
++                  onClick={() => setCustomForm('add')}
+                   aria-label="Add custom app"
+                   className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-overlay/10 bg-bg-surface text-sm text-text-secondary hover:text-text-primary hover:bg-overlay/5 transition-colors"
+                 >
+@@ -756,19 +776,11 @@ export default function AppCatalogPage() {
                    </>
                  ) : (
                    <>
@@ -167,7 +185,7 @@ index f818738c1..246e51c23 100644
                {!showSearchResults && (
                  <span className="inline-flex items-center gap-2 rounded-lg border border-overlay/10 bg-bg-surface px-3 py-1.5 text-sm text-text-secondary">
                    <Package className="w-4 h-4 text-accent-cyan" />
-@@ -835,13 +842,13 @@ export default function AppCatalogPage() {
+@@ -835,13 +847,13 @@ export default function AppCatalogPage() {
                  onClick={() => setSearchQuery('')}
                  className="px-4 py-2 text-sm font-medium text-text-primary bg-bg-elevated hover:bg-overlay/5 rounded-lg border border-overlay/10 transition-colors"
                >
@@ -183,7 +201,7 @@ index f818738c1..246e51c23 100644
                </button>
              </div>
            </div>
-@@ -862,7 +869,7 @@ export default function AppCatalogPage() {
+@@ -862,7 +874,7 @@ export default function AppCatalogPage() {
                        onClick={() => setSelectedCategory(null)}
                        className="text-text-secondary hover:text-accent-cyan transition-colors"
                      >
@@ -192,7 +210,7 @@ index f818738c1..246e51c23 100644
                      </button>
                      <ChevronRight className="w-3.5 h-3.5 text-text-muted" />
                      <span className="text-text-primary font-medium">{activeCategoryLabel}</span>
-@@ -881,10 +888,10 @@ export default function AppCatalogPage() {
+@@ -881,10 +893,10 @@ export default function AppCatalogPage() {
  
                      <h2 className="text-xl font-bold tracking-tight text-text-primary">
                        {showSearchResults
@@ -205,7 +223,7 @@ index f818738c1..246e51c23 100644
                      </h2>
                    </div>
                    {!showSearchResults && (
-@@ -959,11 +966,11 @@ export default function AppCatalogPage() {
+@@ -959,11 +971,11 @@ export default function AppCatalogPage() {
              </div>
            </div>
  
@@ -219,7 +237,7 @@ index f818738c1..246e51c23 100644
                  onClick={() => {
                    setIsMobileFiltersOpen(false);
                    mobileFilterTriggerRef.current?.focus();
-@@ -987,13 +994,13 @@ export default function AppCatalogPage() {
+@@ -987,13 +999,17 @@ export default function AppCatalogPage() {
                    {renderFilterPanel()}
                  </div>
                </div>
@@ -229,13 +247,18 @@ index f818738c1..246e51c23 100644
          </>
        )}
  
-       {isCustomAppModalOpen && (
+-      {isCustomAppModalOpen && (
 -        <CustomAppModal onClose={() => setIsCustomAppModalOpen(false)} />
-+        <CustomAppModal onClose={() => setIsCustomAppModalOpen(false)} prefill={newVersionPrefill ?? undefined} />
++      {(customForm === 'add' || typeof customForm === 'object') && (
++        <CustomAppModal
++          key={customForm === 'add' ? 'add' : customForm.jobId}
++          onClose={() => setCustomForm('closed')}
++          prefill={customForm === 'add' ? undefined : customForm}
++        />
        )}
  
        {deploymentIntentId &&
-@@ -1005,7 +1012,7 @@ export default function AppCatalogPage() {
+@@ -1005,7 +1021,7 @@ export default function AppCatalogPage() {
              aria-modal="true"
              aria-label="Loading selected catalog app"
            >
@@ -244,7 +267,7 @@ index f818738c1..246e51c23 100644
              <div className="absolute bottom-0 right-0 top-0 flex w-full max-w-2xl items-center justify-center border-l border-overlay/5 bg-bg-surface shadow-2xl">
                <div className="px-6 text-center" role="status" aria-live="polite">
                  <Loader2 className="mx-auto mb-4 h-10 w-10 animate-spin text-accent-cyan motion-reduce:animate-none" aria-hidden="true" />
-@@ -1033,7 +1040,7 @@ export default function AppCatalogPage() {
+@@ -1033,7 +1049,7 @@ export default function AppCatalogPage() {
  
        {selectedPackage && ((isSelectedStoreApp && isLoadingStoreManifest) || (!isSelectedStoreApp && isLoadingInstallers) || (isSelectedDeployed && isLoadingDeployedConfig)) && (
          <div className="fixed inset-0 z-50 overflow-hidden" role="dialog" aria-modal="true" aria-label="Loading package details">
@@ -253,7 +276,7 @@ index f818738c1..246e51c23 100644
            <div className="absolute right-0 top-0 bottom-0 w-full max-w-2xl bg-bg-surface border-l border-overlay/5 shadow-2xl flex items-center justify-center animate-slide-in-right">
              <div className="text-center">
                <div className="relative">
-@@ -1048,7 +1055,7 @@ export default function AppCatalogPage() {
+@@ -1048,7 +1064,7 @@ export default function AppCatalogPage() {
  
        {selectedPackage && !isSelectedStoreApp && !isLoadingInstallers && selectedInstallers.length === 0 && (
          <div className="fixed inset-0 z-50 overflow-hidden" role="dialog" aria-modal="true" aria-label="No installers found">
@@ -262,7 +285,7 @@ index f818738c1..246e51c23 100644
            <div className="absolute right-0 top-0 bottom-0 w-full max-w-2xl bg-bg-surface border-l border-overlay/5 shadow-2xl flex items-center justify-center animate-slide-in-right">
              <div className="text-center px-6">
                <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-status-error/10 flex items-center justify-center">
-@@ -1089,7 +1096,7 @@ export default function AppCatalogPage() {
+@@ -1089,7 +1105,7 @@ export default function AppCatalogPage() {
              onClick={handleSelectAllVisible}
              className="text-sm text-text-secondary hover:text-accent-cyan transition-colors whitespace-nowrap"
            >
@@ -271,7 +294,7 @@ index f818738c1..246e51c23 100644
            </button>
            <button
              onClick={handleClearBulkSelection}
-@@ -1111,7 +1118,7 @@ export default function AppCatalogPage() {
+@@ -1111,7 +1127,7 @@ export default function AppCatalogPage() {
              ) : (
                <>
                  <Check className="w-4 h-4" />
@@ -281,7 +304,7 @@ index f818738c1..246e51c23 100644
              )}
            </button>
 diff --git a/app/(app)/dashboard/layout.tsx b/app/(app)/dashboard/layout.tsx
-index bade6e949..4c270cbc9 100644
+index bade6e949..98291123f 100644
 --- a/app/(app)/dashboard/layout.tsx
 +++ b/app/(app)/dashboard/layout.tsx
 @@ -1,10 +1,10 @@
@@ -297,7 +320,7 @@ index bade6e949..4c270cbc9 100644
    AlertTriangle,
    RefreshCw,
    Loader2,
-@@ -12,28 +12,33 @@ import {
+@@ -12,28 +12,34 @@ import {
  import { T } from 'gt-next';
  import { Button } from '@/components/ui/button';
  import { Toaster } from 'sonner';
@@ -318,6 +341,7 @@ index bade6e949..4c270cbc9 100644
  const CommandPalette = dynamic(() => import('@/components/dashboard/CommandPalette').then(m => m.CommandPalette));
  import { springPresets } from '@/lib/animations/variants';
  import { getClientFeatureFlags } from '@/lib/features';
++import { authPath } from '@/lib/auth/post-auth-redirect';
 +// HRM patch 0056: staff outside the IT admins group see a "no access" page instead of the dashboard.
 +import { useAppAccess } from '@/hooks/useAppAccess';
 +import { SectionNavigation } from '@/components/hrm/SectionNavigation';
@@ -334,7 +358,7 @@ index bade6e949..4c270cbc9 100644
    const {
      isOnboardingComplete,
      isChecking: isCheckingOnboarding,
-@@ -47,6 +52,7 @@ export default function DashboardLayout({
+@@ -47,6 +53,7 @@ export default function DashboardLayout({
    const [isLoading, setIsLoading] = useState(true);
    const [showRetryBanner, setShowRetryBanner] = useState(false);
    const [isRetrying, setIsRetrying] = useState(false);
@@ -342,7 +366,7 @@ index bade6e949..4c270cbc9 100644
    const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
  
    const isCartOpen = useCartStore((state) => state.isOpen);
-@@ -57,9 +63,14 @@ export default function DashboardLayout({
+@@ -57,9 +64,14 @@ export default function DashboardLayout({
    const { hostedServices } = getClientFeatureFlags();
  
    const handleOpenCommandPalette = useCallback(() => {
@@ -357,7 +381,7 @@ index bade6e949..4c270cbc9 100644
    useKeyboardShortcuts({
      onCommandPalette: handleOpenCommandPalette,
      onToggleCart: toggleCart,
-@@ -69,6 +80,8 @@ export default function DashboardLayout({
+@@ -69,14 +81,18 @@ export default function DashboardLayout({
      setIsLoading(false);
    }, []);
  
@@ -365,8 +389,10 @@ index bade6e949..4c270cbc9 100644
 +
    useEffect(() => {
      if (!isLoading && !isInitializing && !isAuthenticated && !isSigningOut) {
-       router.push('/auth/signin?callbackUrl=/dashboard');
-@@ -77,6 +90,8 @@ export default function DashboardLayout({
+-      router.push('/auth/signin?callbackUrl=/dashboard');
++      router.replace(authPath('/auth/signin', window.location.pathname + window.location.search));
+     }
+   }, [isLoading, isInitializing, isAuthenticated, isSigningOut, router]);
  
    useEffect(() => {
      if (isLoading || !isAuthenticated || isCheckingOnboarding) return;
@@ -375,16 +401,18 @@ index bade6e949..4c270cbc9 100644
  
      if (isOnboardingComplete) {
        setShowRetryBanner(false);
-@@ -102,7 +117,7 @@ export default function DashboardLayout({
+@@ -101,8 +117,8 @@ export default function DashboardLayout({
+     }
  
      // consent_not_granted or insufficient_intune_permissions: real consent gap.
-     router.push('/onboarding');
+-    router.push('/onboarding');
 -  }, [isLoading, isAuthenticated, isCheckingOnboarding, isOnboardingComplete, errorType, router]);
++    router.replace(authPath('/onboarding', window.location.pathname + window.location.search));
 +  }, [isLoading, isAuthenticated, isCheckingOnboarding, isOnboardingComplete, errorType, router, appAccess]);
  
    useEffect(() => {
      if (isAuthenticated && !isLoading) {
-@@ -124,7 +139,11 @@ export default function DashboardLayout({
+@@ -124,7 +140,11 @@ export default function DashboardLayout({
      await signOut();
    };
  
@@ -397,7 +425,7 @@ index bade6e949..4c270cbc9 100644
      return (
        <div className="min-h-screen flex items-center justify-center bg-bg-deepest">
          <div className="relative">
-@@ -160,16 +179,16 @@ export default function DashboardLayout({
+@@ -160,16 +180,16 @@ export default function DashboardLayout({
          className="max-lg:!pl-0"
        >
          {/* Top bar */}
@@ -420,7 +448,7 @@ index bade6e949..4c270cbc9 100644
                </kbd>
              </button>
              <div className="flex-1 lg:hidden" />
-@@ -177,17 +196,18 @@ export default function DashboardLayout({
+@@ -177,17 +197,18 @@ export default function DashboardLayout({
              <div className="flex min-w-0 items-center gap-1 sm:gap-3">
                <TenantSwitcher />
                <DeploymentStatusIndicator />
@@ -443,7 +471,7 @@ index bade6e949..4c270cbc9 100644
                      {cartItemCount}
                    </span>
                  )}
-@@ -239,12 +259,13 @@ export default function DashboardLayout({
+@@ -239,12 +260,13 @@ export default function DashboardLayout({
                <div className="flex items-start sm:items-center gap-3 min-w-0">
                  <AlertTriangle className="w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5 sm:mt-0" />
                  <div className="min-w-0">
@@ -460,7 +488,7 @@ index bade6e949..4c270cbc9 100644
                        : <T>Please check your connection and try again.</T>}
                    </p>
                  </div>
-@@ -273,6 +294,7 @@ export default function DashboardLayout({
+@@ -273,6 +295,7 @@ export default function DashboardLayout({
  
          {/* Page content */}
          <main className="p-4 lg:p-6 relative">
@@ -468,7 +496,7 @@ index bade6e949..4c270cbc9 100644
            {children}
          </main>
        </motion.div>
-@@ -281,11 +303,11 @@ export default function DashboardLayout({
+@@ -281,11 +304,11 @@ export default function DashboardLayout({
        {(isCartOpen || cartLoaded) && <UploadCart />}
  
        {/* Command Palette */}
@@ -483,7 +511,7 @@ index bade6e949..4c270cbc9 100644
          toastOptions={{
            className: 'bg-bg-surface border border-overlay/10 text-text-primary',
 diff --git a/app/(app)/dashboard/page.tsx b/app/(app)/dashboard/page.tsx
-index 24e1de8db..d6132d7cd 100644
+index 24e1de8db..e59721208 100644
 --- a/app/(app)/dashboard/page.tsx
 +++ b/app/(app)/dashboard/page.tsx
 @@ -10,11 +10,9 @@ import {
@@ -512,7 +540,7 @@ index 24e1de8db..d6132d7cd 100644
  
  function getTimeBasedGreeting(): React.ReactNode {
    const hour = new Date().getHours();
-@@ -36,11 +36,15 @@ function getTimeBasedGreeting(): React.ReactNode {
+@@ -36,11 +36,21 @@ function getTimeBasedGreeting(): React.ReactNode {
  
  export default function DashboardPage() {
    const { user } = useMicrosoftAuth();
@@ -521,16 +549,23 @@ index 24e1de8db..d6132d7cd 100644
 +  const [statisticsScope, setStatisticsScope] = useState<'mine' | 'tenant'>('tenant');
    const { isMspUser } = useMspOptional();
    const { data: stats, isLoading: statsLoading, isError: statsError } = useDashboardStats(statisticsScope);
-   const { errorType } = useOnboardingStatus();
+-  const { errorType } = useOnboardingStatus();
 -  const { settings, setQuickStartDismissed } = useUserSettings();
++  const { errorType, isChecking, retryVerification } = useOnboardingStatus();
 +  // HRM patch: tenant-wide activity, updates waiting and server status for the Home page.
 +  const { data: tenantStats, isLoading: tenantLoading } = useDashboardStats('tenant');
-+  const { data: updates } = useAvailableUpdates();
-+  const { data: home, isLoading: homeLoading } = useHrmHome();
++  const updatesQuery = useAvailableUpdates();
++  const homeQuery = useHrmHome();
++  const { data: updates } = updatesQuery;
++  const { data: home, isLoading: homeLoading } = homeQuery;
++  const unavailable = homeQuery.isError ? ['Home data'] : [...(home?.unavailable ?? [])];
++  if (updatesQuery.isError) unavailable.push('app updates');
++  if (errorType && errorType !== 'missing_credentials') unavailable.push('organization setup');
++  const checking = homeQuery.isPending || updatesQuery.isPending || isChecking;
    const [mounted, setMounted] = useState(false);
    const [greeting, setGreeting] = useState<React.ReactNode>(<T>Welcome back</T>);
  
-@@ -49,10 +53,6 @@ export default function DashboardPage() {
+@@ -49,10 +59,6 @@ export default function DashboardPage() {
      setGreeting(getTimeBasedGreeting());
    }, []);
  
@@ -541,7 +576,7 @@ index 24e1de8db..d6132d7cd 100644
    // Build attention items
    const attentionItems = useMemo(() => {
      const items: Array<{
-@@ -65,19 +65,106 @@ export default function DashboardPage() {
+@@ -65,43 +71,129 @@ export default function DashboardPage() {
        color: 'error' | 'warning' | 'cyan';
      }> = [];
  
@@ -567,10 +602,11 @@ index 24e1de8db..d6132d7cd 100644
 -          ? <T><Var>{stats.failed}</Var> failed deployments</T>
 -          : <T><Var>{stats.failed}</Var> failed deployment</T>,
 -        description: <T>Review failed deployments and take action</T>,
-+        title: failedRecent !== 1 ? `${failedRecent} failed deployments this week` : '1 failed deployment this week',
-+        description: 'Across HRM, in the last 7 days',
-         href: '/dashboard/uploads?status=failed',
+-        href: '/dashboard/uploads?status=failed',
 -        actionLabel: <T>View Details</T>,
++        title: failedRecent !== 1 ? `${failedRecent} failed deployments` : '1 failed deployment',
++        description: 'Last 7 days, including validation failures',
++        href: '/dashboard/uploads?attention=failed',
 +        actionLabel: 'Open Deployments',
          color: 'error',
        });
@@ -587,7 +623,7 @@ index 24e1de8db..d6132d7cd 100644
 +          : `${installFailures.length} apps have computers that failed to install`,
 +        description: 'From Intune, checked twice a day',
 +        // HRM patch 0032: one app opens its details directly
-+        href: installFailures.length === 1 ? `/dashboard/inventory?app=${first.intuneAppId}` : '/dashboard/inventory',
++        href: installFailures.length === 1 ? `/dashboard/inventory?app=${first.intuneAppId}` : '/dashboard/inventory?attention=failed',
 +        actionLabel: installFailures.length === 1 ? 'Open app' : 'Open Inventory',
 +        color: 'warning',
 +      });
@@ -602,7 +638,7 @@ index 24e1de8db..d6132d7cd 100644
 +          ? `${unreached[0].displayName} reaches no computers`
 +          : `${unreached.length} apps reach no computers`,
 +        description: 'Deployed over 3 days ago, but Intune reports nothing installed or pending. Check the groups in Inventory.',
-+        href: unreached.length === 1 ? `/dashboard/inventory?app=${unreached[0].intuneAppId}` : '/dashboard/inventory',
++        href: unreached.length === 1 ? `/dashboard/inventory?app=${unreached[0].intuneAppId}` : '/dashboard/inventory?attention=unreached',
 +        actionLabel: 'Check groups',
 +        color: 'warning',
 +      });
@@ -617,7 +653,7 @@ index 24e1de8db..d6132d7cd 100644
 +          ? `${gaps[0].displayName} can't go back to v${gaps[0].previousVersion}`
 +          : `${gaps.length} apps can't go back to their previous version`,
 +        description: "The earlier installer can't be downloaded or has changed. Fix a bad update with a newer version instead.",
-+        href: gaps.length === 1 ? `/dashboard/inventory?app=${gaps[0].intuneAppId}` : '/dashboard/inventory',
++        href: gaps.length === 1 ? `/dashboard/inventory?app=${gaps[0].intuneAppId}` : '/dashboard/inventory?attention=rollback',
 +        actionLabel: gaps.length === 1 ? 'Open app' : 'Open Inventory',
 +        color: 'warning',
 +      });
@@ -634,7 +670,7 @@ index 24e1de8db..d6132d7cd 100644
 +        description: kept.length === 1
 +          ? kept[0].reason
 +          : `IntuneGet is keeping these for review: ${kept.slice(0, 3).map((c) => `${c.displayName} v${c.version}`).join(', ')}${kept.length > 3 ? ` and ${kept.length - 3} more` : ''}. Open each newest copy in Inventory to see why.`,
-+        href: kept.length === 1 ? `/dashboard/inventory?app=${kept[0].newestAppId}` : '/dashboard/inventory',
++        href: kept.length === 1 ? `/dashboard/inventory?app=${kept[0].newestAppId}` : '/dashboard/inventory?attention=kept',
 +        actionLabel: kept.length === 1 ? 'Open app' : 'Open Inventory',
 +        color: 'warning',
 +      });
@@ -644,30 +680,34 @@ index 24e1de8db..d6132d7cd 100644
 +      items.push({
 +        id: 'stuck-jobs',
 +        icon: Hourglass,
-+        title: stuck !== 1 ? `${stuck} deployments stuck` : '1 deployment stuck',
-+        description: 'Queued or packaging for more than 2 hours',
-+        href: '/dashboard/uploads?status=pending',
++        title: stuck !== 1 ? `${stuck} inactive deployments` : '1 inactive deployment',
++        description: 'No progress for over 75 minutes',
++        href: '/dashboard/uploads?attention=inactive',
 +        actionLabel: 'Open Deployments',
 +        color: 'warning',
 +      });
 +    }
  
-     if (errorType === 'network_error' || errorType === 'missing_credentials') {
+-    if (errorType === 'network_error' || errorType === 'missing_credentials') {
++    if (errorType === 'missing_credentials') {
        items.push({
-@@ -85,7 +172,7 @@ export default function DashboardPage() {
+         id: 'token-warning',
          icon: KeyRound,
          title: <T>Connection issue detected</T>,
-         description: errorType === 'missing_credentials'
+-        description: errorType === 'missing_credentials'
 -          ? <T>Server configuration issue. Contact your administrator.</T>
-+          ? 'The server is missing its Intune settings. Contact HRM Support.'
-           : <T>Unable to verify organization setup. Check your connection.</T>,
+-          : <T>Unable to verify organization setup. Check your connection.</T>,
++        description: 'The server is missing its Intune settings. Contact HRM Support.',
          href: '/dashboard/settings',
          actionLabel: <T>Settings</T>,
-@@ -94,14 +181,14 @@ export default function DashboardPage() {
+         color: 'warning',
+       });
      }
  
-     return items;
+-    return items;
 -  }, [stats, errorType, statisticsScope]);
++    const priority = { error: 0, warning: 1, cyan: 2 };
++    return items.sort((a, b) => priority[a.color] - priority[b.color]);
 +  }, [updates, home, errorType]);
  
    return (
@@ -680,7 +720,7 @@ index 24e1de8db..d6132d7cd 100644
          gradient
          gradientColors="cyan"
        />
-@@ -112,10 +199,13 @@ export default function DashboardPage() {
+@@ -112,10 +204,27 @@ export default function DashboardPage() {
        {/* Non-blocking nudge to re-consent for the assignment-filters permission */}
        <FilterPermissionNudge />
  
@@ -693,19 +733,34 @@ index 24e1de8db..d6132d7cd 100644
 +        <div className="space-y-6 lg:col-span-2 min-w-0">
 +          <section aria-labelledby="attention-title" className={mounted ? 'animate-fade-up stagger-1' : 'opacity-0'}>
 +            <h2 id="attention-title" className="text-lg font-semibold text-text-primary mb-3">Needs attention</h2>
++            {unavailable.length > 0 ? (
++              <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-3 text-sm text-text-primary">
++                <span>Couldn’t check: {unavailable.join(', ')}.</span>
++                <Button size="sm" variant="outline" disabled={homeQuery.isFetching || updatesQuery.isFetching || isChecking} onClick={() => {
++                  if (homeQuery.isError || home?.unavailable?.length) void homeQuery.refetch();
++                  if (updatesQuery.isError) void updatesQuery.refetch();
++                  if (errorType && errorType !== 'missing_credentials') void retryVerification();
++                }}>Try again</Button>
++              </div>
++            ) : checking && (
++              <p role="status" className="mb-3 flex items-center gap-2 text-sm text-text-secondary">
++                <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />Checking for issues…
++              </p>
++            )}
 +            {attentionItems.length > 0 ? (
-+              <div className="space-y-3">
++              <div className="glass-light overflow-hidden rounded-xl divide-y divide-overlay/10">
              {attentionItems.map((item) => {
                const colorMap = {
                  error: {
-@@ -138,39 +228,71 @@ export default function DashboardPage() {
+@@ -138,39 +247,72 @@ export default function DashboardPage() {
                return (
                  <div
                    key={item.id}
 -                  className={`glass-light rounded-xl p-4 border-l-4 ${colors.border} border-t border-r border-b border-black/[0.08] bg-gradient-to-r ${colors.bg} to-transparent`}
-+                  className={`glass-light rounded-xl p-4 border-l-4 ${colors.border} border-t border-r border-b border-overlay/[0.08] bg-gradient-to-r ${colors.bg} to-transparent`}
++                  className={`px-4 py-3 border-l-4 ${colors.border} bg-gradient-to-r ${colors.bg} to-transparent`}
                  >
-                   <div className="flex items-center justify-between gap-4">
+-                  <div className="flex items-center justify-between gap-4">
++                  <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                      <div className="flex items-center gap-3 min-w-0">
 -                      <item.icon className={`w-5 h-5 ${colors.iconColor} flex-shrink-0`} />
 +                      <item.icon className={`w-5 h-5 ${colors.iconColor} flex-shrink-0`} aria-hidden="true" />
@@ -717,8 +772,8 @@ index 24e1de8db..d6132d7cd 100644
 -                    <Link href={item.href}>
 -                      <Button size="sm" variant="ghost" className="text-text-secondary hover:text-text-primary flex-shrink-0">
 +                    {/* HRM patch 0058: one control, one focus stop (no button inside a link). */}
-+                    <Button asChild size="sm" variant="ghost" className="text-text-secondary hover:text-text-primary flex-shrink-0">
-+                      <Link href={item.href}>
++                    <Button asChild size="sm" variant="ghost" className="self-start ml-5 sm:ml-0 sm:self-center text-text-secondary hover:text-text-primary flex-shrink-0">
++                      <Link href={item.href} aria-label={typeof item.title === 'string' ? `${item.actionLabel}: ${item.title}` : undefined}>
                          {item.actionLabel}
 -                        <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
 -                      </Button>
@@ -732,8 +787,8 @@ index 24e1de8db..d6132d7cd 100644
              })}
 -          </div>
 +              </div>
-+            ) : (
-+              <div className="glass-light rounded-xl p-4 flex items-center gap-3">
++            ) : !checking && unavailable.length === 0 && (
++              <div role="status" className="glass-light rounded-xl p-4 flex items-center gap-3">
 +                <CheckCircle2 className="w-5 h-5 text-status-success flex-shrink-0" aria-hidden="true" />
 +                <p className="text-sm text-text-secondary">Nothing needs attention right now.</p>
 +              </div>
@@ -770,6 +825,7 @@ index 24e1de8db..d6132d7cd 100644
        {/* Stat cards */}
        <div className="flex flex-wrap items-center gap-3" role="group" aria-label="Deployment statistics scope">
 -        <Button variant={statisticsScope === 'mine' ? 'default' : 'outline'} aria-pressed={statisticsScope === 'mine'} onClick={() => setStatisticsScope('mine')}><T>My deployments</T></Button>
++        <h2 className="text-lg font-semibold text-text-primary w-full sm:w-auto">Deployment statistics</h2>
          <Button variant={statisticsScope === 'tenant' ? 'default' : 'outline'} aria-pressed={statisticsScope === 'tenant'} onClick={() => setStatisticsScope('tenant')}><T>All in tenant</T></Button>
 -        <p className="text-sm text-text-muted">{statisticsScope === 'tenant' ? <T>Activity for the selected tenant</T> : isMspUser ? <T>Across all your tenants</T> : <T>Your deployment activity</T>}</p>
 +        <Button variant={statisticsScope === 'mine' ? 'default' : 'outline'} aria-pressed={statisticsScope === 'mine'} onClick={() => setStatisticsScope('mine')}><T>My deployments</T></Button>
@@ -782,7 +838,7 @@ index 24e1de8db..d6132d7cd 100644
            value={stats?.totalDeployed ?? 0}
            icon={Package}
            color="cyan"
-@@ -179,7 +301,7 @@ export default function DashboardPage() {
+@@ -179,7 +321,7 @@ export default function DashboardPage() {
            delay={1}
          />
          <StatCard
@@ -791,7 +847,7 @@ index 24e1de8db..d6132d7cd 100644
            value={stats?.thisMonth ?? 0}
            icon={Upload}
            color="success"
-@@ -195,7 +317,7 @@ export default function DashboardPage() {
+@@ -195,7 +337,7 @@ export default function DashboardPage() {
            loading={statsLoading}
            mounted={mounted}
            delay={3}
@@ -800,7 +856,7 @@ index 24e1de8db..d6132d7cd 100644
          />
          <StatCard
            title={<T>Failed</T>}
-@@ -205,170 +327,20 @@ export default function DashboardPage() {
+@@ -205,170 +347,10 @@ export default function DashboardPage() {
            loading={statsLoading}
            mounted={mounted}
            delay={4}
@@ -809,18 +865,16 @@ index 24e1de8db..d6132d7cd 100644
          />
        </div>}
  
-       {statisticsScope === 'tenant' && !statsError && stats?.perUser && (
-         <section className="glass-light rounded-xl p-6" aria-label="Deployments by user">
-           <h2 className="text-lg font-semibold mb-4"><T>Deployments by user</T></h2>
+-      {statisticsScope === 'tenant' && !statsError && stats?.perUser && (
+-        <section className="glass-light rounded-xl p-6" aria-label="Deployments by user">
+-          <h2 className="text-lg font-semibold mb-4"><T>Deployments by user</T></h2>
 -          <div className="overflow-x-auto"><table className="w-full text-sm">
-+          {stats.perUser.length > 0 && <div className="overflow-x-auto"><table className="w-full text-sm">
-             <thead><tr className="text-left"><th scope="col"><T>User</T></th><th scope="col"><T>Deployed</T></th><th scope="col"><T>Pending</T></th><th scope="col"><T>Failed</T></th></tr></thead>
-             <tbody>{stats.perUser.map((person, index) => <tr key={index}><th scope="row" className="text-left font-normal py-2">{person.userEmail}</th><td>{person.deployed}</td><td>{person.pending}</td><td>{person.failed}</td></tr>)}</tbody>
+-            <thead><tr className="text-left"><th scope="col"><T>User</T></th><th scope="col"><T>Deployed</T></th><th scope="col"><T>Pending</T></th><th scope="col"><T>Failed</T></th></tr></thead>
+-            <tbody>{stats.perUser.map((person, index) => <tr key={index}><th scope="row" className="text-left font-normal py-2">{person.userEmail}</th><td>{person.deployed}</td><td>{person.pending}</td><td>{person.failed}</td></tr>)}</tbody>
 -          </table></div>
-+          </table></div>}
-           {stats.perUser.length === 0 && <p className="text-text-muted"><T>No deployment activity in this tenant.</T></p>}
-         </section>
-       )}
+-          {stats.perUser.length === 0 && <p className="text-text-muted"><T>No deployment activity in this tenant.</T></p>}
+-        </section>
+-      )}
 -
 -      {/* Main content grid */}
 -      <div className="grid gap-6 lg:grid-cols-2">
@@ -974,7 +1028,7 @@ index 24e1de8db..d6132d7cd 100644
      </div>
    );
  }
-@@ -447,33 +419,3 @@ function StatCard({
+@@ -447,33 +429,3 @@ function StatCard({
  
    return content;
  }
@@ -1009,10 +1063,25 @@ index 24e1de8db..d6132d7cd 100644
 -  return content;
 -}
 diff --git a/app/(app)/dashboard/reports/page.tsx b/app/(app)/dashboard/reports/page.tsx
-index 648e311ff..6c94d5b8a 100644
+index 648e311ff..b69428147 100644
 --- a/app/(app)/dashboard/reports/page.tsx
 +++ b/app/(app)/dashboard/reports/page.tsx
-@@ -18,16 +18,21 @@ import { PageHeader, AnimatedStatCard, StatCardGrid, SkeletonGrid, AnimatedEmpty
+@@ -5,7 +5,8 @@ import { T } from 'gt-next';
+ import { motion, useReducedMotion } from 'framer-motion';
+ import { Download, Loader2, RefreshCw, TrendingUp, Package, AlertTriangle, Clock } from 'lucide-react';
+ import { Button } from '@/components/ui/button';
+-import { useAnalytics, useExportAnalytics } from '@/hooks/useAnalytics';
++import { UPDATE_TIME_ZONE } from '@/lib/hrm/update-window';
++import { useAnalytics, useDashboardStats, useExportAnalytics } from '@/hooks/useAnalytics';
+ import {
+   SuccessRateChart,
+   DeploymentsLineChart,
+@@ -15,19 +16,26 @@ import {
+ } from '@/components/reports';
+ import { PageHeader, AnimatedStatCard, StatCardGrid, SkeletonGrid, AnimatedEmptyState } from '@/components/dashboard';
+
++const reportDate = new Intl.DateTimeFormat('en-US', { timeZone: UPDATE_TIME_ZONE, dateStyle: 'medium' });
++
  export default function ReportsPage() {
    const [days, setDays] = useState(30);
    const [isExporting, setIsExporting] = useState(false);
@@ -1038,7 +1107,7 @@ index 648e311ff..6c94d5b8a 100644
      } finally {
        setIsExporting(false);
      }
-@@ -56,13 +61,40 @@ export default function ReportsPage() {
+@@ -56,13 +64,40 @@ export default function ReportsPage() {
      }
    };
  
@@ -1081,7 +1150,7 @@ index 648e311ff..6c94d5b8a 100644
          <SkeletonGrid count={4} columns={4} variant="stat" />
          <div className="grid gap-6 lg:grid-cols-2">
            <div className="glass-light rounded-xl p-6 border border-overlay/5 h-64 animate-pulse" />
-@@ -76,9 +108,11 @@ export default function ReportsPage() {
+@@ -76,16 +111,19 @@ export default function ReportsPage() {
      return (
        <div className="space-y-6">
          <PageHeader
@@ -1091,11 +1160,22 @@ index 648e311ff..6c94d5b8a 100644
 +          description={description}
          />
 +        {exportError && <p role="alert" className="text-sm text-status-error">Could not export this report. Try again.</p>}
-+      {scopeToggle}
++        {scopeToggle}
++        <DateRangePicker value={days} onChange={setDays} />
          <AnimatedEmptyState
            icon={AlertTriangle}
-           title="Failed to load analytics"
-@@ -100,8 +134,8 @@ export default function ReportsPage() {
+-          title="Failed to load analytics"
+-          description={error.message}
++          title="Could not load the complete report"
++          description="Try again or choose a shorter period. Reports can include up to 100,000 deployments."
+           color="neutral"
+           action={{
+-            label: 'Try Again',
++            label: 'Try again',
+             onClick: () => refetch(),
+             variant: 'secondary'
+           }}
+@@ -100,8 +138,8 @@ export default function ReportsPage() {
      <div className="space-y-6">
        {/* Header */}
        <PageHeader
@@ -1106,7 +1186,7 @@ index 648e311ff..6c94d5b8a 100644
          gradient
          gradientColors="mixed"
          actions={
-@@ -119,7 +153,7 @@ export default function ReportsPage() {
+@@ -119,7 +157,7 @@ export default function ReportsPage() {
              <Button
                onClick={handleExport}
                disabled={isExporting}
@@ -1115,7 +1195,7 @@ index 648e311ff..6c94d5b8a 100644
              >
                {isExporting ? (
                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-@@ -132,6 +166,9 @@ export default function ReportsPage() {
+@@ -132,19 +170,21 @@ export default function ReportsPage() {
          }
        />
  
@@ -1125,7 +1205,22 @@ index 648e311ff..6c94d5b8a 100644
        {/* Date Range Picker */}
        <motion.div
          variants={itemVariants}
-@@ -153,7 +190,7 @@ export default function ReportsPage() {
+         initial="hidden"
+         animate="visible"
+-        className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-0"
++        className="flex flex-wrap items-center justify-between gap-3"
+       >
+         <DateRangePicker value={days} onChange={setDays} />
+         <p className="text-sm text-text-muted">
+           {data?.dateRange && (
+             <>
+-              {new Date(data.dateRange.start).toLocaleDateString()} -{' '}
+-              {new Date(data.dateRange.end).toLocaleDateString()}
++              {reportDate.formatRange(new Date(data.dateRange.start), new Date(data.dateRange.end))} · Maryland time
+             </>
+           )}
+         </p>
+@@ -153,7 +193,7 @@ export default function ReportsPage() {
        {/* Summary Stats */}
        <StatCardGrid columns={4}>
          <AnimatedStatCard
@@ -1134,7 +1229,22 @@ index 648e311ff..6c94d5b8a 100644
            value={summary?.totalJobs || 0}
            icon={Package}
            color="cyan"
-@@ -194,7 +231,7 @@ export default function ReportsPage() {
+@@ -181,6 +221,14 @@ export default function ReportsPage() {
+           delay={0.3}
+         />
+       </StatCardGrid>
++      {summary && (summary.cancelledJobs > 0 || summary.skippedJobs > 0) && (
++        <p className="text-sm text-text-secondary">
++          Included in total: {[
++            summary.cancelledJobs > 0 && `Cancelled: ${summary.cancelledJobs}`,
++            summary.skippedJobs > 0 && `Duplicates skipped: ${summary.skippedJobs}`,
++          ].filter(Boolean).join(' · ')}
++        </p>
++      )}
+
+       {/* Charts Grid */}
+       <motion.div
+@@ -194,11 +242,11 @@ export default function ReportsPage() {
            variants={itemVariants}
            className="glass-light border border-overlay/5 rounded-xl p-6 hover:border-accent-cyan/20 transition-colors"
          >
@@ -1143,16 +1253,21 @@ index 648e311ff..6c94d5b8a 100644
            <SuccessRateChart
              completed={summary?.completedJobs || 0}
              failed={summary?.failedJobs || 0}
-@@ -208,7 +245,7 @@ export default function ReportsPage() {
+-            pending={summary?.pendingJobs || 0}
++            successRate={summary?.successRate ?? null}
+           />
+         </motion.div>
+
+@@ -208,7 +256,7 @@ export default function ReportsPage() {
            className="glass-light border border-overlay/5 rounded-xl p-6 hover:border-accent-cyan/20 transition-colors"
          >
            <h2 className="text-lg font-semibold text-text-primary mb-4">
 -            <T>Deployments Over Time</T>
-+            <T>Deployments over time</T>
++            <T>Deployments by start date</T>
            </h2>
            <DeploymentsLineChart data={data?.dailyDeployments || []} />
          </motion.div>
-@@ -222,7 +259,7 @@ export default function ReportsPage() {
+@@ -222,7 +270,7 @@ export default function ReportsPage() {
          className="glass-light border border-overlay/5 rounded-xl p-6 hover:border-accent-cyan/20 transition-colors"
        >
          <h2 className="text-lg font-semibold text-text-primary mb-4">
@@ -1161,7 +1276,7 @@ index 648e311ff..6c94d5b8a 100644
          </h2>
          <TopAppsChart data={data?.topApps || []} />
        </motion.div>
-@@ -234,7 +271,7 @@ export default function ReportsPage() {
+@@ -234,9 +282,31 @@ export default function ReportsPage() {
          animate="visible"
          className="glass-light border border-overlay/5 rounded-xl p-6 hover:border-accent-cyan/20 transition-colors"
        >
@@ -1169,9 +1284,33 @@ index 648e311ff..6c94d5b8a 100644
 +        <h2 className="text-lg font-semibold text-text-primary mb-4"><T>Recent failures</T></h2>
          <RecentFailuresTable data={data?.recentFailures || []} />
        </motion.div>
++      {scope === 'tenant' && <UserBreakdown />}
      </div>
+   );
+ }
++
++function UserBreakdown() {
++  const [open, setOpen] = useState(false);
++  return <details className="glass-light rounded-xl p-5" onToggle={event => setOpen(event.currentTarget.open)}>
++    <summary className="cursor-pointer font-semibold text-text-primary">Deployments by user <span className="text-sm font-normal text-text-secondary">(all history)</span></summary>
++    {open && <UserTotals />}
++  </details>;
++}
++
++function UserTotals() {
++  const { data, isLoading, error, refetch } = useDashboardStats('tenant');
++  if (isLoading) return <p role="status">Loading deployment totals…</p>;
++  if (error || !data?.perUser) return <p role="alert">Could not load deployment totals. <button className="underline" onClick={() => void refetch()}>Try again</button></p>;
++  if (!data.perUser.length) return <p>No deployment activity in this tenant.</p>;
++  return <div className="mt-3 overflow-x-auto"><table aria-label="Deployments by user" className="w-full text-left text-sm">
++    <thead><tr><th scope="col">User</th><th scope="col">Deployed</th><th scope="col">Pending</th><th scope="col">Failed</th></tr></thead>
++    <tbody className="divide-y divide-overlay/10">{data.perUser.map((person, index) => <tr key={index}>
++      <th scope="row" className="py-2 pr-3 font-normal">{person.userEmail}</th><td>{person.deployed}</td><td>{person.pending}</td><td>{person.failed}</td>
++    </tr>)}</tbody>
++  </table></div>;
++}
 diff --git a/app/(app)/dashboard/settings/page.tsx b/app/(app)/dashboard/settings/page.tsx
-index fa4896636..bfc671832 100644
+index fa4896636..4654b7ff1 100644
 --- a/app/(app)/dashboard/settings/page.tsx
 +++ b/app/(app)/dashboard/settings/page.tsx
 @@ -1,4 +1,5 @@
@@ -1180,7 +1319,7 @@ index fa4896636..bfc671832 100644
  
  import { useState, useCallback, type ReactNode } from 'react';
  import { motion, useReducedMotion, AnimatePresence } from 'framer-motion';
-@@ -28,6 +29,8 @@ import { useUserSettings } from '@/components/providers/UserSettingsProvider';
+@@ -28,23 +29,14 @@ import { useUserSettings } from '@/components/providers/UserSettingsProvider';
  import { cn } from '@/lib/utils';
  import { useCartStore } from '@/stores/cart-store';
  import { clearConsentPending, isConsentPending } from '@/components/AdminConsentBanner';
@@ -1189,7 +1328,25 @@ index fa4896636..bfc671832 100644
  
  type SettingsTab = 'general' | 'permissions' | 'notifications' | 'exports' | 'data';
  type PreferenceKey = 'cart' | 'assignments' | 'supersedence';
-@@ -64,13 +67,19 @@ const SETTINGS_TABS: Array<{
+
+-type PermissionErrorType =
+-  | 'missing_credentials'
+-  | 'network_error'
+-  | 'consent_not_granted'
+-  | 'insufficient_intune_permissions'
+-  | 'consent_propagating'
+-  | null;
+-
+ interface PermissionStatusState {
+-  checked: boolean;
+-  checking: boolean;
+-  lastChecked?: Date;
+-  errorType?: PermissionErrorType;
++  lastChecked: Date;
+   permissions: {
+     deviceManagementApps: boolean | null;
+     userRead: boolean | null;
+@@ -64,15 +56,22 @@ const SETTINGS_TABS: Array<{
    { id: 'general', label: <T>General</T>, icon: User, description: <T>Account and connection</T> },
    { id: 'permissions', label: <T>Permissions</T>, icon: Shield, description: <T>API access control</T> },
    { id: 'notifications', label: <T>Notifications</T>, icon: Bell, description: <T>Email and webhooks</T> },
@@ -1209,9 +1366,95 @@ index fa4896636..bfc671832 100644
 +  // and the Notifications tab describes what it does there (webhooks posting to Teams).
 +  const databaseMode = useDatabaseMode();
    const [activeTab, setActiveTab] = useState<SettingsTab>('general');
-   const [isChecking, setIsChecking] = useState(false);
+-  const [isChecking, setIsChecking] = useState(false);
++  const [checkState, setCheckState] = useState<'idle' | 'checking' | 'failed' | 'propagating'>('idle');
++  const isChecking = checkState === 'checking';
    const [permissionStatus, setPermissionStatus] = useState<PermissionStatusState | null>(null);
-@@ -204,9 +213,13 @@ export default function SettingsPage() {
+   const [copiedField, setCopiedField] = useState<string | null>(null);
+   const [activePreferenceSave, setActivePreferenceSave] = useState<PreferenceKey | null>(null);
+@@ -121,27 +120,11 @@ export default function SettingsPage() {
+   );
+
+   const handleCheckPermissions = async () => {
+-    setIsChecking(true);
+-    setPermissionStatus(prev => prev ? { ...prev, checking: true } : null);
++    setCheckState('checking');
+
+     try {
+       const token = await getAccessToken();
+-      if (!token) {
+-        setPermissionStatus({
+-          checked: true,
+-          checking: false,
+-          lastChecked: new Date(),
+-          permissions: {
+-            deviceManagementApps: null,
+-            userRead: null,
+-            groupRead: null,
+-            deviceManagementManagedDevices: null,
+-            deviceManagementServiceConfig: null,
+-            deviceManagementConfiguration: null,
+-          },
+-        });
+-        return;
+-      }
++      if (!token) return setCheckState('failed');
+
+       // Forward the just-consented hint so a propagation delay after a fresh
+       // admin-consent grant is surfaced as a distinct state instead of the
+@@ -160,17 +143,21 @@ export default function SettingsPage() {
+           'Content-Type': 'application/json',
+         },
+       });
++      if (!response.ok) return setCheckState('failed');
+       const result = await response.json();
++      if (result?.error === 'consent_propagating') return setCheckState('propagating');
++
++      // A confirmed missing permission is a completed check, not a service failure.
++      const missing = result?.verified === false && result.error === 'insufficient_intune_permissions'
++        && result.permissions?.deviceManagementApps === false;
++      if (!missing && (result?.verified !== true || result.error)) return setCheckState('failed');
+
+       if (result.verified && consentPending) {
+         clearConsentPending();
+       }
+
+       setPermissionStatus({
+-        checked: true,
+-        checking: false,
+         lastChecked: new Date(),
+-        errorType: (result.error as PermissionErrorType) ?? null,
+         permissions: {
+           deviceManagementApps: result.permissions?.deviceManagementApps ?? (result.verified ? true : null),
+           userRead: result.permissions?.userRead ?? true,
+@@ -180,23 +167,9 @@ export default function SettingsPage() {
+           deviceManagementConfiguration: result.permissions?.deviceManagementConfiguration ?? null,
+         },
+       });
+-    } catch (error) {
+-      console.error('Error checking permissions:', error);
+-      setPermissionStatus({
+-        checked: true,
+-        checking: false,
+-        lastChecked: new Date(),
+-        permissions: {
+-          deviceManagementApps: null,
+-          userRead: null,
+-          groupRead: null,
+-          deviceManagementManagedDevices: null,
+-          deviceManagementServiceConfig: null,
+-          deviceManagementConfiguration: null,
+-        },
+-      });
+-    } finally {
+-      setIsChecking(false);
++      setCheckState('idle');
++    } catch {
++      setCheckState('failed');
+     }
+   };
+
+@@ -204,9 +177,13 @@ export default function SettingsPage() {
      requestAdminConsent();
    };
  
@@ -1228,7 +1471,7 @@ index fa4896636..bfc671832 100644
      setTimeout(() => setCopiedField(null), 2000);
    }, []);
  
-@@ -270,20 +283,21 @@ export default function SettingsPage() {
+@@ -270,20 +247,21 @@ export default function SettingsPage() {
          >
            <div className="glass-light rounded-xl border border-overlay/5 p-2 lg:sticky lg:top-24">
              {/* Mobile: horizontal scroll, Desktop: vertical stack */}
@@ -1253,7 +1496,7 @@ index fa4896636..bfc671832 100644
                      )}
                    >
                      {isActive && (
-@@ -305,7 +319,9 @@ export default function SettingsPage() {
+@@ -305,7 +283,9 @@ export default function SettingsPage() {
                          {tab.label}
                        </p>
                        <p className="text-xs text-text-muted hidden lg:block truncate">
@@ -1264,7 +1507,7 @@ index fa4896636..bfc671832 100644
                        </p>
                      </div>
                    </button>
-@@ -351,7 +367,7 @@ export default function SettingsPage() {
+@@ -351,7 +331,7 @@ export default function SettingsPage() {
                        <SettingRow label={<T>Name</T>} value={user?.name || 'Not provided'} />
                        <SettingRow label={<T>Email</T>} value={user?.email || 'Not provided'} />
                        <SettingRow
@@ -1273,7 +1516,7 @@ index fa4896636..bfc671832 100644
                          value="Microsoft Entra ID"
                          noBorder
                        />
-@@ -368,22 +384,12 @@ export default function SettingsPage() {
+@@ -368,22 +348,12 @@ export default function SettingsPage() {
                          <Building2 className="w-5 h-5 text-accent-violet" />
                        </div>
                        <div>
@@ -1298,7 +1541,7 @@ index fa4896636..bfc671832 100644
                        <div className="flex items-center justify-between py-3 border-b border-overlay/5">
                          <div>
                            <p className="text-text-secondary text-sm"><T>Tenant ID</T></p>
-@@ -395,7 +401,7 @@ export default function SettingsPage() {
+@@ -395,7 +365,7 @@ export default function SettingsPage() {
                            <button
                              onClick={() => copyToClipboard(user.tenantId!, 'tenantId')}
                              className="p-2 rounded-lg text-text-muted hover:text-text-primary hover:bg-overlay/5 transition-colors"
@@ -1307,7 +1550,7 @@ index fa4896636..bfc671832 100644
                            >
                              {copiedField === 'tenantId' ? (
                                <Check className="w-4 h-4 text-status-success" />
-@@ -406,16 +412,19 @@ export default function SettingsPage() {
+@@ -406,16 +376,19 @@ export default function SettingsPage() {
                          )}
                        </div>
  
@@ -1329,7 +1572,7 @@ index fa4896636..bfc671832 100644
                              <ExternalLink className="w-3.5 h-3.5" />
                            </a>
                          </div>
-@@ -423,20 +432,21 @@ export default function SettingsPage() {
+@@ -423,20 +396,21 @@ export default function SettingsPage() {
                      </div>
                    </motion.section>
  
@@ -1354,7 +1597,7 @@ index fa4896636..bfc671832 100644
                            checked={autoOpenOnAdd}
                            onChange={(value) => void handleCartToggle(value)}
                            disabled={isSaving && activePreferenceSave !== 'cart'}
-@@ -451,6 +461,8 @@ export default function SettingsPage() {
+@@ -451,6 +425,8 @@ export default function SettingsPage() {
                      </div>
                    </motion.section>
  
@@ -1363,7 +1606,7 @@ index fa4896636..bfc671832 100644
                    {/* Carry over assignments card */}
                    <motion.section
                      variants={itemVariants}
-@@ -458,13 +470,14 @@ export default function SettingsPage() {
+@@ -458,13 +434,14 @@ export default function SettingsPage() {
                    >
                      <div className="flex items-center justify-between">
                        <div>
@@ -1379,7 +1622,7 @@ index fa4896636..bfc671832 100644
                            checked={userSettings.carryOverAssignments}
                            onChange={(value) => void handleAssignmentsToggle(value)}
                            disabled={isSaving && activePreferenceSave !== 'assignments'}
-@@ -493,6 +506,7 @@ export default function SettingsPage() {
+@@ -493,6 +470,7 @@ export default function SettingsPage() {
                        </div>
                        <div className="flex min-w-28 flex-col items-end gap-1">
                          <ToggleSwitch
@@ -1387,7 +1630,7 @@ index fa4896636..bfc671832 100644
                            checked={userSettings.supersedePreviousApp}
                            onChange={(value) => void handleSupersedenceToggle(value)}
                            disabled={isSaving && activePreferenceSave !== 'supersedence'}
-@@ -506,6 +520,7 @@ export default function SettingsPage() {
+@@ -506,6 +484,7 @@ export default function SettingsPage() {
                        </div>
                      </div>
                    </motion.section>
@@ -1395,7 +1638,7 @@ index fa4896636..bfc671832 100644
                  </motion.div>
                </motion.div>
              )}
-@@ -534,7 +549,7 @@ export default function SettingsPage() {
+@@ -534,7 +513,7 @@ export default function SettingsPage() {
                            <Shield className="w-5 h-5 text-accent-cyan" />
                          </div>
                          <div>
@@ -1404,16 +1647,36 @@ index fa4896636..bfc671832 100644
                            <p className="text-sm text-text-muted"><T>Required Microsoft Graph permissions</T></p>
                          </div>
                        </div>
-@@ -550,7 +565,7 @@ export default function SettingsPage() {
+@@ -550,10 +529,17 @@ export default function SettingsPage() {
                          ) : (
                            <Shield className="w-4 h-4 mr-2" />
                          )}
 -                        {isChecking ? <T>Checking...</T> : <T>Check Permissions</T>}
-+                        {isChecking ? <T>Checking...</T> : <T>Check permissions</T>}
++                        {isChecking ? <T>Checking...</T> : checkState === 'failed' ? <T>Retry permission check</T> : <T>Check permissions</T>}
                        </Button>
                      </div>
  
-@@ -607,7 +622,7 @@ export default function SettingsPage() {
++                    {checkState === 'failed' && (
++                      <p role="alert" className="text-sm text-status-error mb-4">
++                        <T>Could not check permissions. Try again.</T>{' '}
++                        {permissionStatus && <T>Showing the last successful results.</T>}
++                      </p>
++                    )}
++
+                     <p className="text-text-secondary text-sm mb-4">
+                       <T>IntuneGet requires the following permissions to deploy applications:</T>
+                     </p>
+@@ -599,20 +585,20 @@ export default function SettingsPage() {
+
+                     {permissionStatus?.lastChecked && (
+                       <p className="text-xs text-text-muted mt-3">
+-                        <T>Last checked: {permissionStatus.lastChecked.toLocaleString()}</T>
++                        <T>Last successful check: {permissionStatus.lastChecked.toLocaleString()}</T>
+                       </p>
+                     )}
+
+-                    {permissionStatus?.errorType === 'consent_propagating' && (
++                    {checkState === 'propagating' && (
                        <div className="mt-4 p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg flex items-start gap-3">
                          <Loader2 className="w-4 h-4 text-blue-400 animate-spin mt-0.5 flex-shrink-0" />
                          <p className="text-sm text-blue-400">
@@ -1422,7 +1685,13 @@ index fa4896636..bfc671832 100644
                          </p>
                        </div>
                      )}
-@@ -623,7 +638,7 @@ export default function SettingsPage() {
+
+-                    {permissionStatus?.errorType !== 'consent_propagating' &&
++                    {checkState === 'idle' &&
+                       permissionStatus?.permissions.deviceManagementApps === false && (
+                       <div className="mt-4 p-3 bg-status-warning/10 border border-status-warning/20 rounded-lg">
+                         <p className="text-sm text-status-warning mb-2">
+@@ -623,28 +609,28 @@ export default function SettingsPage() {
                            size="sm"
                            className="bg-status-warning hover:bg-status-warning/90 text-white"
                          >
@@ -1431,7 +1700,9 @@ index fa4896636..bfc671832 100644
                          </Button>
                        </div>
                      )}
-@@ -632,14 +647,14 @@ export default function SettingsPage() {
+
+-                    {permissionStatus?.errorType !== 'consent_propagating' &&
++                    {checkState === 'idle' &&
                        permissionStatus?.permissions.deviceManagementManagedDevices === false && (
                        <div className="mt-4 p-3 bg-status-warning/10 border border-status-warning/20 rounded-lg">
                          <p className="text-sm text-status-warning mb-2">
@@ -1448,7 +1719,13 @@ index fa4896636..bfc671832 100644
                          </Button>
                        </div>
                      )}
-@@ -655,7 +670,7 @@ export default function SettingsPage() {
+
+-                    {permissionStatus?.errorType !== 'consent_propagating' &&
++                    {checkState === 'idle' &&
+                       permissionStatus?.permissions.deviceManagementServiceConfig === false && (
+                       <div className="mt-4 p-3 bg-status-warning/10 border border-status-warning/20 rounded-lg">
+                         <p className="text-sm text-status-warning mb-2">
+@@ -655,7 +641,7 @@ export default function SettingsPage() {
                            size="sm"
                            className="bg-status-warning hover:bg-status-warning/90 text-white"
                          >
@@ -1457,7 +1734,7 @@ index fa4896636..bfc671832 100644
                          </Button>
                        </div>
                      )}
-@@ -689,9 +704,12 @@ export default function SettingsPage() {
+@@ -689,9 +675,12 @@ export default function SettingsPage() {
                    animate="visible"
                    className="space-y-6"
                  >
@@ -1473,7 +1750,7 @@ index fa4896636..bfc671832 100644
                    <motion.div variants={itemVariants}>
                      <WebhookManager />
                    </motion.div>
-@@ -722,7 +740,7 @@ export default function SettingsPage() {
+@@ -722,7 +711,7 @@ export default function SettingsPage() {
                          <FileDown className="w-5 h-5 text-accent-cyan" />
                        </div>
                        <div>
@@ -1482,7 +1759,7 @@ index fa4896636..bfc671832 100644
                          <p className="text-sm text-text-muted"><T>Configure default export settings</T></p>
                        </div>
                      </div>
-@@ -756,7 +774,7 @@ export default function SettingsPage() {
+@@ -756,7 +745,7 @@ export default function SettingsPage() {
                          <Database className="w-5 h-5 text-accent-violet" />
                        </div>
                        <div>
@@ -1491,7 +1768,7 @@ index fa4896636..bfc671832 100644
                          <p className="text-sm text-text-muted"><T>Cache, sync, and storage settings</T></p>
                        </div>
                      </div>
-@@ -884,7 +902,7 @@ function ExportPreferencesSection() {
+@@ -884,7 +873,7 @@ function ExportPreferencesSection() {
                  'px-4 py-2 rounded-lg border text-sm transition-all uppercase tracking-wide',
                  exportFormat === format
                    ? 'bg-accent-cyan/10 border-accent-cyan/50 text-accent-cyan font-medium'
@@ -1500,7 +1777,7 @@ index fa4896636..bfc671832 100644
                )}
              >
                {format}
-@@ -905,6 +923,7 @@ function ExportPreferencesSection() {
+@@ -905,6 +894,7 @@ function ExportPreferencesSection() {
            <p className="text-sm text-text-secondary"><T>Embed base64-encoded icons in export files</T></p>
          </div>
          <ToggleSwitch
@@ -1508,7 +1785,7 @@ index fa4896636..bfc671832 100644
            checked={includeIcons}
            onChange={setIncludeIcons}
          />
-@@ -917,6 +936,7 @@ function ExportPreferencesSection() {
+@@ -917,6 +907,7 @@ function ExportPreferencesSection() {
            <p className="text-sm text-text-secondary"><T>Add deployment dates, version history, and assignment info</T></p>
          </div>
          <ToggleSwitch
@@ -1516,7 +1793,7 @@ index fa4896636..bfc671832 100644
            checked={includeMetadata}
            onChange={setIncludeMetadata}
          />
-@@ -1061,7 +1081,7 @@ function AutoRefreshSelector() {
+@@ -1061,7 +1052,7 @@ function AutoRefreshSelector() {
              'px-4 py-2 rounded-lg border text-sm transition-all',
              refreshInterval === option.value
                ? 'bg-accent-cyan/10 border-accent-cyan/50 text-accent-cyan font-medium'
@@ -1525,7 +1802,7 @@ index fa4896636..bfc671832 100644
            )}
          >
            {option.label}
-@@ -1072,10 +1092,12 @@ function AutoRefreshSelector() {
+@@ -1072,10 +1063,12 @@ function AutoRefreshSelector() {
  }
  
  function ToggleSwitch({
@@ -1538,7 +1815,7 @@ index fa4896636..bfc671832 100644
    checked: boolean;
    onChange: (value: boolean) => void;
    disabled?: boolean;
-@@ -1087,6 +1109,7 @@ function ToggleSwitch({
+@@ -1087,6 +1080,7 @@ function ToggleSwitch({
      )}>
        <input
          type="checkbox"
@@ -1548,10 +1825,10 @@ index fa4896636..bfc671832 100644
          disabled={disabled}
 diff --git a/app/api/hrm/home/route.test.ts b/app/api/hrm/home/route.test.ts
 new file mode 100644
-index 000000000..a6e87a613
+index 000000000..9017de44a
 --- /dev/null
 +++ b/app/api/hrm/home/route.test.ts
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,104 @@
 +import { NextRequest } from 'next/server';
 +import { beforeEach, describe, expect, it, vi } from 'vitest';
 +const mocks = vi.hoisted(() => ({ auth: vi.fn(), jobs: vi.fn(), status: vi.fn(), installs: vi.fn(), history: vi.fn(), kept: vi.fn(), retiring: vi.fn() }));
@@ -1591,7 +1868,7 @@ index 000000000..a6e87a613
 +    expect(mocks.jobs).toHaveBeenCalledWith('token-tenant');
 +    expect(mocks.history).toHaveBeenCalledWith('token-tenant');
 +    expect(response.headers.get('cache-control')).toBe('private, no-store');
-+    expect(await response.json()).toEqual({ attention: { failedRecent: 0, stuck: 0 }, server: { reported: false, reason: 'missing' }, installFailures: [], unreached: [], rollbackGaps: [], oldCopiesKept: [], appAccess: 'not_limited' });
++    expect(await response.json()).toEqual({ unavailable: [], attention: { failedRecent: 0, stuck: 0 }, server: { reported: false, reason: 'missing' }, installFailures: [], unreached: [], rollbackGaps: [], oldCopiesKept: [], appAccess: 'not_limited' });
 +    expect(mocks.installs).toHaveBeenCalledWith('token-tenant');
 +  });
 +
@@ -1607,7 +1884,16 @@ index 000000000..a6e87a613
 +
 +  it('still returns server status when the job query fails', async () => {
 +    mocks.jobs.mockRejectedValue(new Error('db busy'));
-+    expect(await (await GET(request())).json()).toMatchObject({ attention: null, server: { reported: false } });
++    expect(await (await GET(request())).json()).toMatchObject({ unavailable: ['deployments'], attention: null, server: { reported: false } });
++  });
++
++  it('keeps known failures and distinguishes a missing install check from zero failures', async () => {
++    mocks.jobs.mockResolvedValue({ failedRecent: 1, stuck: 0 });
++    mocks.installs.mockRejectedValueOnce(new Error('Unavailable'));
++    expect(await (await GET(request())).json()).toMatchObject({
++      attention: { failedRecent: 1 }, unavailable: ['install results'],
++    });
++    expect(await (await GET(request())).json()).toMatchObject({ unavailable: [], installFailures: [] });
 +  });
 +
 +  it('lists only apps with failed installs, by name and count', async () => {
@@ -1649,7 +1935,7 @@ index 000000000..a6e87a613
 +});
 diff --git a/app/api/hrm/home/route.ts b/app/api/hrm/home/route.ts
 new file mode 100644
-index 000000000..8f6ca2d26
+index 000000000..eee14ea2b
 --- /dev/null
 +++ b/app/api/hrm/home/route.ts
 @@ -0,0 +1,23 @@
@@ -1667,12 +1953,12 @@ index 000000000..8f6ca2d26
 +  const user = await parseAccessToken(request.headers.get('Authorization'));
 +  if (!user) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
 +
-+  const [server, { attention, installFailures, unreached, rollbackGaps, oldCopiesKept }] = await Promise.all([
++  const [server, { unavailable, attention, installFailures, unreached, rollbackGaps, oldCopiesKept }] = await Promise.all([
 +    readServerStatus(),
 +    readTenantAttention(user.tenantId),
 +  ]);
 +  return NextResponse.json(
-+    { attention, server, installFailures, unreached, rollbackGaps, oldCopiesKept, appAccess: adminAccessState() },
++    { unavailable, attention, server, installFailures, unreached, rollbackGaps, oldCopiesKept, appAccess: adminAccessState() },
 +    { headers: { 'Cache-Control': 'private, no-store' } },
 +  );
 +}
@@ -2127,7 +2413,7 @@ index 27c710577..776a9b69c 100644
        />
      </>
 diff --git a/components/dashboard/CommandPalette.tsx b/components/dashboard/CommandPalette.tsx
-index 33d0890cc..d75bdad0c 100644
+index 33d0890cc..3ed78c040 100644
 --- a/components/dashboard/CommandPalette.tsx
 +++ b/components/dashboard/CommandPalette.tsx
 @@ -2,8 +2,9 @@
@@ -2174,9 +2460,9 @@ index 33d0890cc..d75bdad0c 100644
 +  { name: 'App updates', href: '/dashboard/updates', icon: ArrowUpCircle, keywords: 'updates upgrade versions automatic schedule publish delivery blackout pilot next rollout' },
 +  { name: 'Deployments', href: '/dashboard/uploads', icon: Rocket, keywords: 'activity uploads deploy jobs status history' },
 +  { name: 'Reports', href: '/dashboard/reports', icon: BarChart3, keywords: 'analytics reports charts my deployments' },
-+  { name: 'New version checks', href: '/dashboard/updates#version-checks', icon: ArrowUpCircle, keywords: 'catalog discovery cadence check schedule 3:30 new versions' },
++  { name: 'Update checks', href: '/dashboard/updates#version-checks', icon: ArrowUpCircle, keywords: 'catalog discovery cadence check schedule 3:30 new versions new version checks' },
 +  { name: 'Automatic publishing window', href: '/dashboard/updates#automatic-updates', icon: ArrowUpCircle, keywords: 'automatic update delivery edit schedule refresh check for app updates when can intuneget send automatic updates to intune update schedule publishing window blackout pause' },
-+  { name: 'How automatic updates install guide', href: '/dashboard/help#automatic-installation-policy', icon: LifeBuoy, keywords: 'installation behavior behaviour employee choice postpone startup restart schedule next rollout' },
++  { name: 'Installation policy guide', href: '/dashboard/help#automatic-installation-policy', icon: LifeBuoy, keywords: 'how automatic updates install installation behavior behaviour employee choice postpone startup restart schedule next rollout' },
 +  { name: 'Installation settings guide', href: '/dashboard/help#install-settings', icon: LifeBuoy, keywords: 'toolkit windows installer silent progress only installer decides more settings what staff see postpone deferral disk space restart countdown inactive settings' },
    { name: 'Settings', href: '/dashboard/settings', icon: Settings, keywords: 'settings preferences permissions' },
 +  { name: 'Help', href: '/dashboard/help', icon: LifeBuoy, keywords: 'help support how' },
@@ -2705,7 +2991,7 @@ index d834efe1b..499907e12 100644
              <T>Sign out</T>
 diff --git a/components/dashboard/__tests__/CommandPalette.test.ts b/components/dashboard/__tests__/CommandPalette.test.ts
 new file mode 100644
-index 000000000..1bbb7070d
+index 000000000..ac29e16fb
 --- /dev/null
 +++ b/components/dashboard/__tests__/CommandPalette.test.ts
 @@ -0,0 +1,97 @@
@@ -2774,7 +3060,7 @@ index 000000000..1bbb7070d
 +  // HRM patch 0053: pages in the sidebar's order, and the new G shortcuts listed.
 +  it('lists pages in sidebar order and shows the new G shortcuts', () => {
 +    const pages = [...document.querySelectorAll('[cmdk-item]:not([aria-disabled="true"])')].map((el) => el.textContent);
-+    expect(pages).toEqual(['Home', 'App catalog', 'Inventory', 'Discovered apps', 'App updates', 'Deployments', 'Reports', 'New version checks', 'Automatic publishing window', 'How automatic updates install guide', 'Installation settings guide', 'Settings', 'Help']);
++    expect(pages).toEqual(['Home', 'App catalog', 'Inventory', 'Discovered apps', 'App updates', 'Deployments', 'Reports', 'Update checks', 'Automatic publishing window', 'Installation policy guide', 'Installation settings guide', 'Settings', 'Help']);
 +    const text = document.querySelector('[role="dialog"]')!.textContent;
 +    for (const hint of ['Go to App updates', 'Go to Discovered apps', 'Go to Help']) expect(text).toContain(hint);
 +  });
@@ -3117,10 +3403,10 @@ index 000000000..680c66078
 +}
 diff --git a/components/hrm/StatusStripRow.tsx b/components/hrm/StatusStripRow.tsx
 new file mode 100644
-index 000000000..11d049d17
+index 000000000..019e0f1d8
 --- /dev/null
 +++ b/components/hrm/StatusStripRow.tsx
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,33 @@
 +'use client';
 +
 +// HRM patch 0058 (David's choice 4B): one row of App updates' status strip. The row shows the setting's
@@ -3137,19 +3423,17 @@ index 000000000..11d049d17
 +  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${tones[tone]}`}>{children}</span>;
 +}
 +
-+export function StatusStripRow({ label, summary, status, action, children }: {
++export function StatusStripRow({ label, summary, action, children }: {
 +  label: string;
 +  summary: ReactNode;
-+  status?: ReactNode;
 +  action?: ReactNode;
 +  children?: ReactNode;
 +}) {
 +  return (
-+    <section aria-label={label} className="space-y-2 p-4">
-+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-+        <h3 className="w-full shrink-0 text-sm font-semibold text-text-primary sm:w-44">{label}</h3>
-+        <div className="min-w-0 flex-1 text-sm text-text-secondary">{summary}</div>
-+        {status}
++    <section aria-label={label.replace(/:$/, '')} className="space-y-1 border-t border-overlay/10 py-2">
++      <div className="grid items-center gap-x-4 gap-y-0.5 text-sm @min-[46rem]:grid-cols-[15rem_minmax(0,1fr)_auto]">
++        <h3 className="font-medium text-text-primary">{label}</h3>
++        <div className="min-w-0 break-words text-text-secondary">{summary}</div>
 +        {action}
 +      </div>
 +      {children}
@@ -3477,10 +3761,10 @@ index 000000000..11c2d2f6c
 +}
 diff --git a/hooks/useHrmHome.ts b/hooks/useHrmHome.ts
 new file mode 100644
-index 000000000..573a2a93f
+index 000000000..8c69cf5a6
 --- /dev/null
 +++ b/hooks/useHrmHome.ts
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,39 @@
 +'use client';
 +
 +// HRM patch: Home page data from /api/hrm/home.
@@ -3490,6 +3774,7 @@ index 000000000..573a2a93f
 +import type { ServerStatus } from '@/lib/hrm/home';
 +
 +export interface HrmHomeData {
++  unavailable: string[];
 +  attention: { failedRecent: number; stuck: number } | null;
 +  server: ServerStatus;
 +  // HRM patch 0019
@@ -3504,10 +3789,10 @@ index 000000000..573a2a93f
 +  appAccess?: 'limited' | 'not_limited';
 +}
 +
-+export function useHrmHome() {
-+  const { getAccessToken, isAuthenticated } = useMicrosoftAuth();
++export function useHrmHome(enabled = true) {
++  const { getAccessToken, isAuthenticated, user } = useMicrosoftAuth();
 +  return useQuery<HrmHomeData>({
-+    queryKey: ['hrm', 'home'],
++    queryKey: ['hrm', 'home', user?.tenantId, user?.id],
 +    queryFn: async () => {
 +      const token = await getAccessToken();
 +      if (!token) throw new Error('Not authenticated');
@@ -3515,12 +3800,12 @@ index 000000000..573a2a93f
 +      if (!response.ok) throw new Error('Failed to load the Home page');
 +      return response.json();
 +    },
-+    enabled: isAuthenticated,
++    enabled: isAuthenticated && enabled,
 +    refetchInterval: 60 * 1000,
 +  });
 +}
 diff --git a/hooks/useKeyboardShortcuts.ts b/hooks/useKeyboardShortcuts.ts
-index e2cbffe3d..57b0530fa 100644
+index e2cbffe3d..89469519a 100644
 --- a/hooks/useKeyboardShortcuts.ts
 +++ b/hooks/useKeyboardShortcuts.ts
 @@ -1,7 +1,8 @@
@@ -3533,16 +3818,29 @@ index e2cbffe3d..57b0530fa 100644
  
  interface ShortcutAction {
    key: string;
-@@ -41,7 +42,7 @@ export function useKeyboardShortcuts({
+@@ -33,6 +34,12 @@ export function useKeyboardShortcuts({
+
+   const handleKeyDown = useCallback(
+     (e: KeyboardEvent) => {
++      // Modal layers own the keyboard, including the search shortcut.
++      if (e.defaultPrevented || document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [aria-modal="true"]:not([data-state="closed"])')) {
++        pendingKey.current = null;
++        return;
++      }
++
+       // Cmd/Ctrl+K -> Command Palette (works even in inputs)
+       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+         e.preventDefault();
+@@ -41,7 +48,7 @@ export function useKeyboardShortcuts({
        }
  
        // Remaining shortcuts only work when not typing in inputs
 -      if (isInputFocused()) return;
-+      if (isInputFocused() || document.querySelector('[role="dialog"][data-state="open"], [role="menu"][data-state="open"]')) return;
++      if (isInputFocused() || document.querySelector('[role="menu"][data-state="open"]')) return;
  
        // / -> Focus search (on pages with search)
        if (e.key === '/' && !e.metaKey && !e.ctrlKey) {
-@@ -75,31 +76,11 @@ export function useKeyboardShortcuts({
+@@ -75,31 +82,11 @@ export function useKeyboardShortcuts({
          pendingKey.current = null;
          if (pendingTimer.current) clearTimeout(pendingTimer.current);
  
@@ -3579,7 +3877,7 @@ index e2cbffe3d..57b0530fa 100644
          }
        }
      },
-@@ -115,14 +96,29 @@ export function useKeyboardShortcuts({
+@@ -115,14 +102,29 @@ export function useKeyboardShortcuts({
    }, [handleKeyDown]);
  }
  
@@ -3616,20 +3914,19 @@ index e2cbffe3d..57b0530fa 100644
 -  { keys: ['G', 'S'], description: 'Go to Settings' },
 -  { keys: ['G', 'R'], description: 'Go to Reports' },
 -] as const;
-+  { keys: ['C'], description: 'Show or hide the Deployment list' },
++  { keys: ['C'], description: 'Open the Deployment list' },
 +  ...GO_TO_SHORTCUTS.map((shortcut) => ({ keys: ['G', shortcut.key.toUpperCase()], description: `Go to ${shortcut.name}` })),
 +];
 diff --git a/lib/hrm/__tests__/home.test.ts b/lib/hrm/__tests__/home.test.ts
 new file mode 100644
-index 000000000..0c2f46c2f
+index 000000000..d8eceaaf4
 --- /dev/null
 +++ b/lib/hrm/__tests__/home.test.ts
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,116 @@
 +import { afterEach, describe, expect, it } from 'vitest';
 +import { mkdtemp, rm, writeFile } from 'fs/promises';
 +import os from 'os';
 +import path from 'path';
-+import type { AnalyticsJob } from '@/lib/db/types';
 +import { attentionCounts, interpretServerStatus, readServerStatus } from '../home';
 +
 +const NOW = new Date('2026-10-27T12:00:00Z');
@@ -3688,19 +3985,23 @@ index 000000000..0c2f46c2f
 +});
 +
 +describe('needs attention counts', () => {
-+  const job = (status: string, created: string) => ({ id: created, user_id: 'u', user_email: null, status, completed_at: null, created_at: created, winget_id: 'Example.App', display_name: 'Example', intune_app_url: null }) as unknown as AnalyticsJob;
++  const job = (status: string, created_at: string, updated_at = created_at) => ({ status, created_at, updated_at });
 +
-+  it('counts failures from the last 7 days and jobs pending for over 2 hours', () => {
++  it('counts failures by creation and inactivity by last update, including SQLite UTC times', () => {
 +    const counts = attentionCounts([
 +      job('failed', '2026-10-26T12:00:00Z'),
++      job('qa_failed', '2026-10-20 12:00:00'),
++      job('failed', '2026-10-27T12:00:00.001Z'),
 +      job('failed', '2026-10-10T12:00:00Z'),
-+      job('packaging', '2026-10-27T09:00:00Z'),
-+      job('queued', '2026-10-27T11:30:00Z'),
++      job('packaging', '2026-10-27T09:00:00Z', '2026-10-27 10:45:00'),
++      job('queued', '2026-10-27T09:00:00Z', '2026-10-27 10:44:59'),
 +      job('uploading', '2026-10-27T08:00:00Z'),
++      job('blocked_upstream', '2026-10-27T08:00:00Z'),
++      job('awaiting_qa', '2026-10-27T08:00:00Z'),
 +      job('deployed', '2026-10-27T01:00:00Z'),
 +      job('failed', 'not a date'),
 +    ], NOW);
-+    expect(counts).toEqual({ failedRecent: 1, stuck: 2 });
++    expect(counts).toEqual({ failedRecent: 2, stuck: 2 });
 +  });
 +});
 +
@@ -3829,10 +4130,10 @@ index 000000000..6e43ba1a6
 +});
 diff --git a/lib/hrm/__tests__/site.test.ts b/lib/hrm/__tests__/site.test.ts
 new file mode 100644
-index 000000000..cf39a21f0
+index 000000000..1b6169d1b
 --- /dev/null
 +++ b/lib/hrm/__tests__/site.test.ts
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,79 @@
 +import { describe, expect, it } from 'vitest';
 +import { NextRequest } from 'next/server';
 +import { isCrawlerPath, isHiddenDashboardPath, isMarketingPath, serverHttpsOrigin } from '../site';
@@ -3869,9 +4170,11 @@ index 000000000..cf39a21f0
 +    expect(isCrawlerPath('/sitemapping')).toBe(false);
 +  });
 +
-+  it('still sends signed-out visitors of the dashboard to sign-in', async () => {
-+    const response = await get('/dashboard');
-+    expect(new URL(response.headers.get('location')!).pathname).toBe('/auth/signin');
++  it.each(['/dashboard', '/dashboard/inventory/a?filter=a%26b&tag=1&tag=2'])('keeps the destination when signing in from %s', async (destination) => {
++    const response = await get(destination);
++    const redirect = new URL(response.headers.get('location')!);
++    expect(redirect.pathname).toBe('/auth/signin');
++    expect(redirect.searchParams.get('callbackUrl')).toBe(destination);
 +  });
 +});
 +
@@ -3912,10 +4215,10 @@ index 000000000..cf39a21f0
 +});
 diff --git a/lib/hrm/home.ts b/lib/hrm/home.ts
 new file mode 100644
-index 000000000..c9fc01031
+index 000000000..0a0aa23e2
 --- /dev/null
 +++ b/lib/hrm/home.ts
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,158 @@
 +/**
 + * HRM patch: data for the Home page's "Needs attention" and "Server status".
 + *
@@ -3925,12 +4228,12 @@ index 000000000..c9fc01031
 +
 +import { open } from 'fs/promises';
 +import path from 'path';
-+import type { AnalyticsJob, UploadHistoryRecord } from '@/lib/db/types';
++import type { PackagingJob, UploadHistoryRecord } from '@/lib/db/types';
++import { isInactiveDeployment, isRecentDeploymentFailure } from './deployment-status';
 +import type { InstallStatusRecord } from './install-status';
 +
 +export const STATUS_STALE_AFTER_MS = 15 * 60 * 1000;
-+export const STUCK_AFTER_MS = 2 * 60 * 60 * 1000;
-+export const RECENT_FAILURE_MS = 7 * 24 * 60 * 60 * 1000;
++export { STUCK_AFTER_MS, RECENT_FAILURE_MS } from './deployment-status';
 +export const DISK_WARNING_RATIO = 0.85;
 +// HRM patch 0021: the off-site backup runs nightly; no success for 36 hours is a problem.
 +export const OFFSITE_STALE_AFTER_MS = 36 * 60 * 60 * 1000;
@@ -4038,18 +4341,12 @@ index 000000000..c9fc01031
 +  return interpretServerStatus(raw, now);
 +}
 +
-+const PENDING = new Set(['queued', 'packaging', 'uploading']);
-+
-+/** Tenant-wide failures in the last 7 days and jobs pending for more than 2 hours. */
-+export function attentionCounts(jobs: Pick<AnalyticsJob, 'status' | 'created_at'>[], now = new Date()) {
++export function attentionCounts(jobs: Pick<PackagingJob, 'status' | 'created_at' | 'updated_at'>[], now = new Date()) {
 +  let failedRecent = 0;
 +  let stuck = 0;
 +  for (const job of jobs) {
-+    const created = Date.parse(job.created_at ?? '');
-+    if (!Number.isFinite(created)) continue;
-+    const age = now.getTime() - created;
-+    if (job.status === 'failed' && age <= RECENT_FAILURE_MS) failedRecent++;
-+    else if (PENDING.has(job.status) && age > STUCK_AFTER_MS) stuck++;
++    if (isRecentDeploymentFailure(job, now.getTime())) failedRecent++;
++    else if (isInactiveDeployment(job, now.getTime())) stuck++;
 +  }
 +  return { failedRecent, stuck };
 +}
@@ -4332,10 +4629,18 @@ index a566983e7..9234b5592 100644
    selectedTenantId: null,
    cartAutoOpenOnAdd: true,
 diff --git a/components/reports/RecentFailuresTable.tsx b/components/reports/RecentFailuresTable.tsx
-index 95b526c43..a41505106 100644
+index 95b526c43..570c0a4b4 100644
 --- a/components/reports/RecentFailuresTable.tsx
 +++ b/components/reports/RecentFailuresTable.tsx
-@@ -34,7 +34,6 @@ export function RecentFailuresTable({ data }: RecentFailuresTableProps) {
+@@ -1,6 +1,7 @@
+ 'use client';
+
+ import { AlertCircle, ExternalLink } from 'lucide-react';
++import { UPDATE_TIME_ZONE } from '@/lib/hrm/update-window';
+
+ interface RecentFailure {
+   id: string;
+@@ -34,7 +35,6 @@ export function RecentFailuresTable({ data }: RecentFailuresTableProps) {
            </svg>
          </div>
          <p>No recent failures</p>
@@ -4343,6 +4648,15 @@ index 95b526c43..a41505106 100644
        </div>
      );
    }
+@@ -42,6 +42,8 @@ export function RecentFailuresTable({ data }: RecentFailuresTableProps) {
+   const formatDate = (dateString: string) => {
+     const date = new Date(dateString);
+     return date.toLocaleDateString('en-US', {
++      timeZone: UPDATE_TIME_ZONE,
++      timeZoneName: 'short',
+       month: 'short',
+       day: 'numeric',
+       hour: '2-digit',
 diff --git a/components/reports/DateRangePicker.tsx b/components/reports/DateRangePicker.tsx
 index 2e3513b5d..34010cfa1 100644
 --- a/components/reports/DateRangePicker.tsx
@@ -4581,3 +4895,356 @@ index 000000000..6f18969a3
 +    expect(inactiveTab.getAttribute('aria-current')).toBeNull();
 +  });
 +});
+diff --git a/app/(app)/dashboard/settings/page.test.ts b/app/(app)/dashboard/settings/page.test.ts
+new file mode 100644
+index 000000000..a429f271f
+--- /dev/null
++++ b/app/(app)/dashboard/settings/page.test.ts
+@@ -0,0 +1,74 @@
++// @vitest-environment happy-dom
++import { act, createElement, type ReactNode } from 'react';
++import { createRoot, type Root } from 'react-dom/client';
++import { afterEach, beforeEach, expect, it, vi } from 'vitest';
++import SettingsPage from './page';
++
++const token = vi.fn();
++const request = vi.fn();
++vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ getAccessToken: token }) }));
++vi.mock('@/hooks/use-database-mode', () => ({ useDatabaseMode: () => 'sqlite' }));
++vi.mock('@/components/providers/UserSettingsProvider', () => ({ useUserSettings: () => ({ settings: {} }) }));
++vi.mock('@/components/AdminConsentBanner', () => ({ isConsentPending: () => false }));
++vi.mock('@/components/dashboard', () => ({ PageHeader: () => null }));
++vi.mock('@/components/hrm/VersionDiscovery', () => ({ VersionDiscoverySettings: () => null }));
++vi.mock('@/components/hrm/UpdateBehaviorSettings', () => ({ UpdateBehaviorSettings: () => null }));
++vi.mock('@/components/settings/NotificationSettings', () => ({}));
++vi.mock('@/components/settings/WebhookManager', () => ({}));
++vi.mock('gt-next', () => ({ T: ({ children }: { children: ReactNode }) => children }));
++vi.mock('framer-motion', () => {
++  const wrapper = ({ children }: { children: ReactNode }) => children;
++  return { motion: { nav: wrapper, div: wrapper, section: wrapper }, AnimatePresence: wrapper, useReducedMotion: () => true };
++});
++
++let root: Root;
++const click = (label: string) => act(async () => {
++  const button = [...document.querySelectorAll('button')].find(b => b.textContent?.startsWith(label));
++  expect(button, label).toBeDefined();
++  button!.click();
++});
++
++beforeEach(async () => {
++  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
++  vi.stubGlobal('fetch', request.mockReset());
++  token.mockReset().mockResolvedValue('test');
++  root = createRoot(document.body.appendChild(document.createElement('div')));
++  await act(async () => root.render(createElement(SettingsPage)));
++  await click('Permissions');
++});
++afterEach(async () => {
++  await act(async () => root.unmount());
++  document.body.replaceChildren();
++  vi.unstubAllGlobals();
++  vi.useRealTimers();
++});
++
++it('does not invent a check time without a token and retries the check', async () => {
++  token.mockResolvedValueOnce(null);
++  await click('Check permissions');
++  expect(request).not.toHaveBeenCalled();
++  expect(document.querySelector('[role=alert]')?.textContent).toContain('Could not check');
++  expect(document.body.textContent).not.toContain('Last successful check');
++  request.mockResolvedValueOnce(Response.json({ verified: true, permissions: { groupRead: true } }));
++  await click('Retry permission check');
++  expect(document.querySelector('[role=alert]')).toBeNull();
++  expect(document.body.textContent).toContain('Last successful check');
++});
++
++it('retains the last confirmed results and timestamp across HTTP, service and network failures', async () => {
++  vi.setSystemTime(new Date('2026-02-10T12:00Z'));
++  request.mockResolvedValueOnce(Response.json({ verified: false, error: 'insufficient_intune_permissions', permissions: { deviceManagementApps: false } }))
++    .mockResolvedValueOnce(Response.json({}, { status: 503 }))
++    .mockResolvedValueOnce(Response.json({ verified: false, error: 'network_error' }))
++    .mockRejectedValueOnce(new Error('offline'));
++  await click('Check permissions');
++  expect(document.body.textContent).toContain('Intune permission is missing');
++  const timestamp = new Date().toLocaleString();
++  vi.setSystemTime(new Date('2026-02-11T12:00Z'));
++  for (const label of ['Check permissions', 'Retry permission check', 'Retry permission check']) {
++    await click(label);
++    expect(document.querySelector('[role=alert]')?.textContent).toContain('last successful results');
++    expect(document.body.textContent).toContain(timestamp);
++    expect(document.body.textContent).toContain('Missing');
++  }
++});
+diff --git a/components/msp/reports/CrossTenantTrendChart.tsx b/components/msp/reports/CrossTenantTrendChart.tsx
+index 097376df3..bf1f3b0ea 100644
+--- a/components/msp/reports/CrossTenantTrendChart.tsx
++++ b/components/msp/reports/CrossTenantTrendChart.tsx
+@@ -10,6 +10,8 @@ import {
+   ResponsiveContainer,
+   Legend,
+ } from 'recharts';
++import { marylandMidnight } from '@/lib/analytics/report-dates';
++import { UPDATE_TIME_ZONE } from '@/lib/hrm/update-window';
+
+ interface DailyTrend {
+   date: string;
+@@ -34,7 +36,8 @@ export function CrossTenantTrendChart({ data }: CrossTenantTrendChartProps) {
+   // Format data for display
+   const chartData = data.map((item) => ({
+     ...item,
+-    displayDate: new Date(item.date).toLocaleDateString('en-US', {
++    displayDate: marylandMidnight(item.date).toLocaleDateString('en-US', {
++      timeZone: UPDATE_TIME_ZONE,
+       month: 'short',
+       day: 'numeric',
+     }),
+diff --git a/components/msp/reports/MspReportsDashboard.tsx b/components/msp/reports/MspReportsDashboard.tsx
+index 120f54f86..4cecd74fe 100644
+--- a/components/msp/reports/MspReportsDashboard.tsx
++++ b/components/msp/reports/MspReportsDashboard.tsx
+@@ -4,6 +4,8 @@ import { useState, useMemo } from 'react';
+ import { useQuery } from '@tanstack/react-query';
+ import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
+ import { useMsp } from '@/contexts/MspContext';
++import { shiftDate } from '@/lib/analytics/report-dates';
++import { marylandTime } from '@/lib/hrm/update-window';
+ import { DeploymentsByTenantChart } from './DeploymentsByTenantChart';
+ import { TenantSuccessRateChart } from './TenantSuccessRateChart';
+ import { CrossTenantTrendChart } from './CrossTenantTrendChart';
+@@ -62,31 +64,19 @@ interface DateRange {
+   endDate: string;
+ }
+
+-function getDateRanges(): DateRange[] {
+-  const today = new Date();
+-  const endDate = today.toISOString().split('T')[0];
+-
+-  const last7Days = new Date(today);
+-  last7Days.setDate(last7Days.getDate() - 7);
+-
+-  const last30Days = new Date(today);
+-  last30Days.setDate(last30Days.getDate() - 30);
+-
+-  const last90Days = new Date(today);
+-  last90Days.setDate(last90Days.getDate() - 90);
+-
+-  return [
+-    { label: 'Last 7 days', startDate: last7Days.toISOString().split('T')[0], endDate },
+-    { label: 'Last 30 days', startDate: last30Days.toISOString().split('T')[0], endDate },
+-    { label: 'Last 90 days', startDate: last90Days.toISOString().split('T')[0], endDate },
+-  ];
++export function getDateRanges(now = new Date()): DateRange[] {
++  const endDate = marylandTime(now).date;
++  return [7, 30, 90].map(days => ({
++    label: `Last ${days} days`, startDate: shiftDate(endDate, 1 - days), endDate,
++  }));
+ }
+
+ export function MspReportsDashboard() {
+   const { getAccessToken, isAuthenticated } = useMicrosoftAuth();
+   const { managedTenants } = useMsp();
+-  const dateRanges = useMemo(() => getDateRanges(), []);
+-  const [selectedRange, setSelectedRange] = useState<DateRange>(dateRanges[1]); // Default to 30 days
++  const dateRanges = getDateRanges();
++  const [rangeIndex, setRangeIndex] = useState(1); // Default to 30 days
++  const selectedRange = dateRanges[rangeIndex];
+   const [selectedTenantId, setSelectedTenantId] = useState<string>('');
+
+   const activeTenants = useMemo(
+@@ -159,12 +149,12 @@ export function MspReportsDashboard() {
+         <div className="flex flex-wrap gap-2">
+           {/* Date range selector */}
+           <div className="flex rounded-lg overflow-hidden border border-overlay/10">
+-            {dateRanges.map((range) => (
++            {dateRanges.map((range, index) => (
+               <button
+                 key={range.label}
+-                onClick={() => setSelectedRange(range)}
++                onClick={() => setRangeIndex(index)}
+                 className={`px-3 py-1.5 text-sm transition-colors ${
+-                  selectedRange.label === range.label
++                  rangeIndex === index
+                     ? 'bg-accent-cyan/20 text-accent-cyan'
+                     : 'bg-transparent text-text-secondary hover:text-text-primary hover:bg-overlay/5'
+                 }`}
+diff --git a/components/msp/reports/report-dates.test.ts b/components/msp/reports/report-dates.test.ts
+new file mode 100644
+index 000000000..7c9d6df2e
+--- /dev/null
++++ b/components/msp/reports/report-dates.test.ts
+@@ -0,0 +1,26 @@
++import { createElement, type ReactNode } from 'react';
++import { renderToStaticMarkup } from 'react-dom/server';
++import { expect, it, vi } from 'vitest';
++import { getDateRanges } from './MspReportsDashboard';
++import { CrossTenantTrendChart } from './CrossTenantTrendChart';
++
++vi.mock('@/hooks/useMicrosoftAuth', () => ({}));
++vi.mock('@/contexts/MspContext', () => ({}));
++vi.mock('recharts', async importOriginal => ({
++  ...await importOriginal<typeof import('recharts')>(),
++  ResponsiveContainer: ({ children }: { children: ReactNode }) => children,
++  AreaChart: ({ data }: { data: { displayDate: string }[] }) => data[0].displayDate,
++}));
++
++it('includes today in each preset even when UTC is already tomorrow', () => {
++  expect(getDateRanges(new Date('2026-03-10T02:00:00Z'))).toEqual([
++    { label: 'Last 7 days', startDate: '2026-03-03', endDate: '2026-03-09' },
++    { label: 'Last 30 days', startDate: '2026-02-08', endDate: '2026-03-09' },
++    { label: 'Last 90 days', startDate: '2025-12-10', endDate: '2026-03-09' },
++  ]);
++});
++
++it('keeps the Maryland day label on the trend chart', () => {
++  const data = [{ date: '2026-03-08', total: 1, completed: 1, failed: 0 }];
++  expect(renderToStaticMarkup(createElement(CrossTenantTrendChart, { data }))).toContain('Mar 8');
++});
+diff --git a/components/reports/DeploymentsLineChart.tsx b/components/reports/DeploymentsLineChart.tsx
+index fe1cd8fbf..b7e866ea8 100644
+--- a/components/reports/DeploymentsLineChart.tsx
++++ b/components/reports/DeploymentsLineChart.tsx
+@@ -24,7 +24,7 @@ interface DeploymentsLineChartProps {
+ export function DeploymentsLineChart({ data }: DeploymentsLineChartProps) {
+   if (!data || data.length === 0) {
+     return (
+-      <div className="h-[300px] flex items-center justify-center text-slate-400">
++      <div className="h-[300px] flex items-center justify-center text-text-secondary">
+         No deployment data available
+       </div>
+     );
+@@ -34,6 +34,7 @@ export function DeploymentsLineChart({ data }: DeploymentsLineChartProps) {
+   const formattedData = data.map((item) => ({
+     ...item,
+     displayDate: new Date(item.date).toLocaleDateString('en-US', {
++      timeZone: 'UTC', // Already a Maryland calendar label, not an instant.
+       month: 'short',
+       day: 'numeric',
+     }),
+@@ -46,16 +47,16 @@ export function DeploymentsLineChart({ data }: DeploymentsLineChartProps) {
+           data={formattedData}
+           margin={{ top: 5, right: 20, left: 0, bottom: 5 }}
+         >
+-          <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
++          <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+           <XAxis
+             dataKey="displayDate"
+-            stroke="#94a3b8"
++            stroke="rgb(var(--text-secondary))"
+             fontSize={12}
+             tickLine={false}
+             interval="preserveStartEnd"
+           />
+           <YAxis
+-            stroke="#94a3b8"
++            stroke="rgb(var(--text-secondary))"
+             fontSize={12}
+             tickLine={false}
+             allowDecimals={false}
+@@ -77,7 +78,7 @@ export function DeploymentsLineChart({ data }: DeploymentsLineChartProps) {
+             verticalAlign="top"
+             height={36}
+             formatter={(value) => (
+-              <span className="text-slate-300 capitalize">{value}</span>
++              <span className="text-text-secondary capitalize">{value}</span>
+             )}
+           />
+           <Line
+diff --git a/components/reports/TopAppsChart.tsx b/components/reports/TopAppsChart.tsx
+index cc06bc3cc..b9cc9c5d3 100644
+--- a/components/reports/TopAppsChart.tsx
++++ b/components/reports/TopAppsChart.tsx
+@@ -24,7 +24,7 @@ interface TopAppsChartProps {
+ export function TopAppsChart({ data }: TopAppsChartProps) {
+   if (!data || data.length === 0) {
+     return (
+-      <div className="h-[300px] flex items-center justify-center text-slate-400">
++      <div className="h-[300px] flex items-center justify-center text-text-secondary">
+         No app deployment data available
+       </div>
+     );
+@@ -47,10 +47,10 @@ export function TopAppsChart({ data }: TopAppsChartProps) {
+           layout="vertical"
+           margin={{ top: 5, right: 10, left: 80, bottom: 5 }}
+         >
+-          <CartesianGrid strokeDasharray="3 3" stroke="#334155" horizontal={false} />
++          <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" horizontal={false} />
+           <XAxis
+             type="number"
+-            stroke="#94a3b8"
++            stroke="rgb(var(--text-secondary))"
+             fontSize={12}
+             tickLine={false}
+             allowDecimals={false}
+@@ -58,7 +58,7 @@ export function TopAppsChart({ data }: TopAppsChartProps) {
+           <YAxis
+             type="category"
+             dataKey="shortName"
+-            stroke="#94a3b8"
++            stroke="rgb(var(--text-secondary))"
+             fontSize={11}
+             tickLine={false}
+             width={80}
+diff --git a/components/reports/SuccessRateChart.tsx b/components/reports/SuccessRateChart.tsx
+index 5042ee5c1..9504f6611 100644
+--- a/components/reports/SuccessRateChart.tsx
++++ b/components/reports/SuccessRateChart.tsx
+@@ -5,33 +5,31 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recha
+ interface SuccessRateChartProps {
+   completed: number;
+   failed: number;
+-  pending: number;
++  successRate: number | null;
+ }
+
+ const COLORS = {
+   completed: '#22c55e',
+   failed: '#ef4444',
+-  pending: '#eab308',
+ };
+
+-export function SuccessRateChart({ completed, failed, pending }: SuccessRateChartProps) {
++export function SuccessRateChart({ completed, failed, successRate }: SuccessRateChartProps) {
+   const data = [
+     { name: 'Completed', value: completed, color: COLORS.completed },
+     { name: 'Failed', value: failed, color: COLORS.failed },
+-    { name: 'Pending', value: pending, color: COLORS.pending },
+   ].filter((item) => item.value > 0);
+
+-  const total = completed + failed + pending;
+-
+-  if (total === 0) {
++  if (successRate === null) {
+     return (
+-      <div className="h-[300px] flex items-center justify-center text-slate-400">
+-        No deployment data available
++      <div className="h-[300px] flex items-center justify-center text-text-secondary">
++        No successful or failed deployments in this period.
+       </div>
+     );
+   }
+
+-  const successRate = Math.round((completed / Math.max(completed + failed, 1)) * 100);
++  // Rounding a mixed result to 100% would hide a failure in a large report.
++  const rateLabel = failed && successRate > 99.9 ? '>99.9%' : completed && successRate < 0.1 ? '<0.1%'
++    : `${Number(successRate.toFixed(1))}%`;
+
+   return (
+     <div className="h-[300px] relative">
+@@ -62,14 +60,14 @@ export function SuccessRateChart({ completed, failed, pending }: SuccessRateChar
+           <Legend
+             verticalAlign="bottom"
+             height={36}
+-            formatter={(value) => <span className="text-slate-300">{value}</span>}
++            formatter={(value) => <span className="text-text-secondary">{value}</span>}
+           />
+         </PieChart>
+       </ResponsiveContainer>
+       <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+         <div className="text-center -mt-8">
+-          <p className="text-3xl font-bold text-white">{successRate}%</p>
+-          <p className="text-sm text-slate-400">Success Rate</p>
++          <p className="text-2xl font-bold text-text-primary">{rateLabel}</p>
++          <p className="text-sm text-text-secondary">Success rate</p>
+         </div>
+       </div>
+     </div>
