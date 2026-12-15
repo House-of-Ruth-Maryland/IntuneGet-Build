@@ -919,7 +919,7 @@ index 000000000..25ed1f980
 +});
 diff --git a/app/api/hrm/rollback/route.ts b/app/api/hrm/rollback/route.ts
 new file mode 100644
-index 000000000..532fb1f29
+index 000000000..396e153bc
 --- /dev/null
 +++ b/app/api/hrm/rollback/route.ts
 @@ -0,0 +1,199 @@
@@ -979,7 +979,7 @@ index 000000000..532fb1f29
 +
 +async function preview(user: User, appId: string): Promise<RollbackPreview> {
 +  const found = await candidate(user, appId);
-+  if (!found) throw new PilotError('Only the newest copy IntuneGet deployed can go back to a previous version. Refresh Inventory.');
++  if (!found) throw new PilotError('Only the newest copy IntuneGet deployed can go back to a previous version. Refresh Apps.');
 +  if (!found.previous) throw new PilotError(found.reason!);
 +  const hold = await blocked(user, found.deployment.wingetId, found.deployment.appId);
 +  if (hold) throw new PilotError(hold);
@@ -987,7 +987,7 @@ index 000000000..532fb1f29
 +  if (!token) throw new PilotError("Couldn't reach Intune. Try again.", 424);
 +  const graph = pilotGraph(token, fetch, 'Could not read this app from Intune completely. Nothing was changed.');
 +  const [app, rows] = await Promise.all([graph.app(found.deployment.appId), graph.assignments(found.deployment.appId)]);
-+  if (app.displayVersion !== found.deployment.version) throw new PilotError('The version in Intune no longer matches IntuneGet. Refresh Inventory.');
++  if (app.displayVersion !== found.deployment.version) throw new PilotError('The version in Intune no longer matches IntuneGet. Refresh Apps.');
 +  // HRM patch 0039: the previous installer must still download, or the rollback would fail in packaging.
 +  const reach = await checkInstallerReachable(found.previous.installer_url ?? '');
 +  const { sqliteRollbackReadiness } = await import('@/lib/db/sqlite');
@@ -1079,7 +1079,7 @@ index 000000000..532fb1f29
 +    }
 +    if (body.action === 'allow') {
 +      const found = await candidate(user, appId);
-+      if (!found || typeof body.version !== 'string' || body.version.length > 100) throw new PilotError('Refresh Inventory and try again.', 400);
++      if (!found || typeof body.version !== 'string' || body.version.length > 100) throw new PilotError('Refresh Apps and try again.', 400);
 +      const { sqliteRollbacks } = await import('@/lib/db/sqlite');
 +      if (!sqliteRollbacks.unskip(user.tenantId, found.deployment.wingetId, body.version)) throw new PilotError('That version is no longer skipped.');
 +      return reply({ allowed: true });
@@ -2015,7 +2015,7 @@ index 000000000..79ff7e41b
 +});
 diff --git a/lib/hrm/__tests__/old-copy-cleanup.test.ts b/lib/hrm/__tests__/old-copy-cleanup.test.ts
 new file mode 100644
-index 000000000..6dd33b54a
+index 000000000..c317cf2b5
 --- /dev/null
 +++ b/lib/hrm/__tests__/old-copy-cleanup.test.ts
 @@ -0,0 +1,288 @@
@@ -2220,9 +2220,9 @@ index 000000000..6dd33b54a
 +  });
 +
 +  it('explains why a cleanup is stuck', () => {
-+    expect(stuckReason('2.0', 0, { installed: 5, failed: 0 })).toBe('v2.0 has no groups, so no computer gets it. Open v2.0 in Inventory and press Keep this copy to move the groups.');
-+    expect(stuckReason('', 1, null)).toBe('The newest copy has no successful installs after 7 days. Open it in Inventory and check Install results.');
-+    expect(stuckReason('2.0', 1, { installed: 5, failed: 3 })).toBe('Over 1 in 10 installs of v2.0 failed. Open it in Inventory and check Install results.');
++    expect(stuckReason('2.0', 0, { installed: 5, failed: 0 })).toBe('v2.0 has no groups, so no computer gets it. Open v2.0 in Apps and press Keep this copy to move the groups.');
++    expect(stuckReason('', 1, null)).toBe('The newest copy has no successful installs after 7 days. Open it in Apps and check Install results.');
++    expect(stuckReason('2.0', 1, { installed: 5, failed: 3 })).toBe('Over 1 in 10 installs of v2.0 failed. Open it in Apps and check Install results.');
 +    // Patch 0058: the 20-word rule for reasons shown on Home.
 +    for (const reason of [stuckReason('2.0', 0, null), stuckReason('2.0', 1, null), stuckReason('2.0', 1, { installed: 5, failed: 3 })]) {
 +      expect(reason.split(/\s+/).length).toBeLessThanOrEqual(22);
@@ -2986,7 +2986,7 @@ index 000000000..4eaa81e5e
 +}
 diff --git a/lib/hrm/old-copy-cleanup.ts b/lib/hrm/old-copy-cleanup.ts
 new file mode 100644
-index 000000000..de03790c4
+index 000000000..827a0bac2
 --- /dev/null
 +++ b/lib/hrm/old-copy-cleanup.ts
 @@ -0,0 +1,195 @@
@@ -3048,9 +3048,9 @@ index 000000000..de03790c4
 +export function stuckReason(newestVersion: string, groups: number, counts: { installed: number; failed: number } | null | undefined): string {
 +  // Patch 0058: about 20 words each. When cleanup removes the held copy is in Help.
 +  const newest = newestVersion ? `v${newestVersion}` : 'The newest copy';
-+  if (groups === 0) return `${newest} has no groups, so no computer gets it. Open ${newest} in Inventory and press Keep this copy to move the groups.`;
-+  if (!counts || counts.installed < 1) return `${newest} has no successful installs after 7 days. Open it in Inventory and check Install results.`;
-+  return `Over 1 in 10 installs of ${newest} failed. Open it in Inventory and check Install results.`;
++  if (groups === 0) return `${newest} has no groups, so no computer gets it. Open ${newest} in Apps and press Keep this copy to move the groups.`;
++  if (!counts || counts.installed < 1) return `${newest} has no successful installs after 7 days. Open it in Apps and check Install results.`;
++  return `Over 1 in 10 installs of ${newest} failed. Open it in Apps and check Install results.`;
 +}
 +
 +export type Verdict = { action: 'remove' } | { action: 'keep'; reason: string } | { action: 'skip' };
@@ -3062,7 +3062,7 @@ index 000000000..de03790c4
 +  const newestKeys = new Set(newest.assignments.map(assignmentKey));
 +  const extra = copy.assignments.filter((a) => !newestKeys.has(assignmentKey(a)));
 +  if (extra.length > 0) {
-+    return { action: 'keep', reason: `This copy has ${extra.length === 1 ? 'a group' : `${extra.length} groups`} the newest copy doesn't. Open the newest copy in Inventory and press Keep this copy. Then press Delete from Intune on this copy.` };
++    return { action: 'keep', reason: `This copy has ${extra.length === 1 ? 'a group' : `${extra.length} groups`} the newest copy doesn't. Open the newest copy in Apps and press Keep this copy. Then press Delete from Intune on this copy.` };
 +  }
 +  return { action: 'remove' };
 +}
@@ -3163,7 +3163,7 @@ index 000000000..de03790c4
 +        if (verdict.action === 'keep') { record(c, 'kept', verdict.reason); summary.kept++; continue; }
 +        if (c.app.assignments.length > 0) {
 +          if (!(await assign(token, c.appId, []))) {
-+            record(c, 'kept', "Intune refused to remove this copy's groups, so nothing changed. Open the newest copy in Inventory and press Keep this copy.");
++            record(c, 'kept', "Intune refused to remove this copy's groups, so nothing changed. Open the newest copy in Apps and press Keep this copy.");
 +            summary.kept++; continue;
 +          }
 +          note(newest.tenantId, newest.wingetId, c.app.app, [], true);
@@ -3532,12 +3532,12 @@ index 000000000..70532aa74
 +}
 diff --git a/lib/hrm/retire-hold.ts b/lib/hrm/retire-hold.ts
 new file mode 100644
-index 000000000..1c6477a88
+index 000000000..9c9ed2f73
 --- /dev/null
 +++ b/lib/hrm/retire-hold.ts
 @@ -0,0 +1,2 @@
 +/** HRM patch 0038: the message shown wherever an app being retired holds an action. Browser-safe. */
-+export const RETIRE_HOLD = 'This app is being retired. See its details in Inventory.';
++export const RETIRE_HOLD = 'This app is being retired. See its details in Apps.';
 diff --git a/lib/hrm/retire-readiness.ts b/lib/hrm/retire-readiness.ts
 new file mode 100644
 index 000000000..1b246f8b9

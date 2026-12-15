@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Apps replaces Inventory. Open an app to check its groups and installation results.
+  Filter by status, including No install assignments, or expand Assignment checks
+  to review group changes. App updates handles newer versions and publishing.
 - Update the app's locked cross-spawn dependency from 7.0.6 to 7.1.2 for the production dependency check.
 - Open Deployments shows the tenant list when any update start is unconfirmed or the
   batch is too large for a link. Confirmed batches still open their exact jobs.
