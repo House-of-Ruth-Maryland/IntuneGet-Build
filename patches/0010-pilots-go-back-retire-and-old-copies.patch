@@ -101,7 +101,7 @@ index 000000000..af87afa51
 +});
 diff --git a/app/api/hrm/pilots/route.ts b/app/api/hrm/pilots/route.ts
 new file mode 100644
-index 000000000..7e016311b
+index 000000000..d8ec92a90
 --- /dev/null
 +++ b/app/api/hrm/pilots/route.ts
 @@ -0,0 +1,115 @@
@@ -176,7 +176,7 @@ index 000000000..7e016311b
 +      try { store.reserve({ id,tenant_id:user.tenantId,winget_id:body.wingetId,display_name:deployment.displayName,group_id:group.id,group_name:group.name,previous_app_id:deployment.appId,previous_version:deployment.version,created_at:new Date().toISOString() }); }
 +      catch { throw new PilotError('A pilot or another deployment is already active for this app.'); }
 +      try {
-+        const result = await updateOne(getDatabase(),user,input,false,{ id,groupId:group.id,sourceAppId:deployment.appId,sourceVersion:deployment.version,installerFingerprint:review.installerFingerprint,...(startupBeta ? { startupBeta: true } : {}) });
++        const result = await updateOne(getDatabase(),user,input,false,{ id,groupId:group.id,sourceAppId:deployment.appId,sourceVersion:deployment.version,installerFingerprint:review.installerFingerprint,baseConfigHash:review.baseConfigHash,...(startupBeta ? { startupBeta: true } : {}) });
 +        if (!result.success) { store.releaseUnstarted(user.tenantId,id); throw new PilotError(result.error || 'Pilot could not start. Check Deployments.'); }
 +        return reply({ started: true, pilot: store.get(user.tenantId,id) });
 +      } catch (error) { store.releaseUnstarted(user.tenantId,id); throw error; }
@@ -3341,16 +3341,17 @@ index 000000000..c968d88d0
 +}
 diff --git a/lib/hrm/pilot-guard.ts b/lib/hrm/pilot-guard.ts
 new file mode 100644
-index 000000000..5538e0f2b
+index 000000000..40ddbc525
 --- /dev/null
 +++ b/lib/hrm/pilot-guard.ts
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +import { PILOT_HOLD } from './pilot-types';
 +import { RETIRE_HOLD } from './retire';
 +type RetireStore = typeof import('@/lib/db/sqlite')['sqliteRetirements'];
 +export async function pilotHold(tenant: string, winget: string, allowedPilot?: string): Promise<string | null> {
 +  if (process.env.DATABASE_MODE?.toLowerCase() !== 'sqlite') return null;
 +  const mod = await import('@/lib/db/sqlite');
++  mod.sqlitePilotRollouts.guardUpdateStarts();
 +  const row = mod.sqlitePilotRollouts.active(tenant, winget);
 +  if (row && row.id !== allowedPilot) return PILOT_HOLD;
 +  // HRM patch 0038: an app being retired is held the same way (Update, automatic updates, App catalog).
@@ -3361,12 +3362,15 @@ index 000000000..5538e0f2b
 +}
 diff --git a/lib/hrm/pilot-store.ts b/lib/hrm/pilot-store.ts
 new file mode 100644
-index 000000000..347b7d304
+index 000000000..292cc3c18
 --- /dev/null
 +++ b/lib/hrm/pilot-store.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,45 @@
 +import type Database from 'better-sqlite3';
 +import type { PilotRollout, PilotView } from './pilot-types';
++import { TERMINAL_DEPLOYMENT_STATUSES } from './deployment-status';
++const activeJob = (tenant: string, winget: string) => `SELECT 1 FROM packaging_jobs WHERE tenant_id = ${tenant} AND trim(winget_id) = trim(${winget}) COLLATE NOCASE
++  AND status NOT IN (${TERMINAL_DEPLOYMENT_STATUSES.map(status => `'${status}'`).join(',')}) LIMIT 1`;
 +export function createPilotStore(getDb: () => Database.Database) {
 +  const view = `SELECT p.*, j.status AS job_status, j.intune_app_id AS new_app_id, j.version AS new_version, json_extract(j.package_config,'$.startupBetaPilot') AS startup_beta FROM hrm_pilot_rollouts p LEFT JOIN packaging_jobs j ON j.id = p.job_id`;
 +  return {
@@ -3375,10 +3379,19 @@ index 000000000..347b7d304
 +    active(tenant: string, winget: string): PilotRollout | null { return (getDb().prepare("SELECT * FROM hrm_pilot_rollouts WHERE tenant_id = ? AND winget_id = ? COLLATE NOCASE AND phase != 'complete'").get(tenant, winget) as PilotRollout) ?? null; },
 +    hasSetupProfiles(tenant: string, appId: string) { return Boolean(getDb().prepare("SELECT 1 FROM packaging_jobs WHERE tenant_id = ? AND intune_app_id = ? AND status = 'deployed' AND COALESCE(json_array_length(json_extract(package_config,'$.espProfiles')),0) > 0 LIMIT 1").get(tenant,appId)); },
 +    holdsApp(tenant: string, appId: string) { return Boolean(getDb().prepare(`${view} WHERE p.tenant_id = ? AND p.phase != 'complete' AND (p.previous_app_id = ? OR j.intune_app_id = ?)`).get(tenant, appId, appId)); },
++    // Both cron and manual starts pass the pilot guard before asynchronous Graph checks.
++    // Recheck inside the INSERT's SQLite write lock, on each writer connection. A TEMP
++    // trigger lasts only for this connection; it never changes the on-disk schema.
++    guardUpdateStarts() {
++      getDb().exec(`CREATE TEMP TRIGGER IF NOT EXISTS hrm_one_active_update BEFORE INSERT ON main.packaging_jobs
++        WHEN NEW.is_auto_update = 1 AND NEW.status = 'queued'
++        BEGIN SELECT RAISE(ABORT, 'An update for this app is already running. Check Deployments.')
++          WHERE EXISTS (${activeJob('NEW.tenant_id', 'NEW.winget_id')}); END;`);
++    },
 +    reserve(row: Omit<PilotRollout, 'phase' | 'revision' | 'lease_until' | 'approved_by' | 'job_id'>) {
 +      const db = getDb();
 +      db.transaction(() => {
-+        if (db.prepare("SELECT 1 FROM packaging_jobs WHERE tenant_id = ? AND winget_id = ? COLLATE NOCASE AND archived_at IS NULL AND status NOT IN ('deployed','failed','cancelled','duplicate_skipped') LIMIT 1").get(row.tenant_id, row.winget_id)) throw new Error('A deployment for this app is still running.');
++        if (db.prepare(activeJob('?', '?')).get(row.tenant_id, row.winget_id)) throw new Error('A deployment for this app is still running.');
 +        db.prepare(`INSERT INTO hrm_pilot_rollouts (id,tenant_id,winget_id,display_name,group_id,group_name,previous_app_id,previous_version,phase,revision,created_at) VALUES (?,?,?,?,?,?,?,?,'starting',0,?)`)
 +          .run(row.id,row.tenant_id,row.winget_id,row.display_name,row.group_id,row.group_name,row.previous_app_id,row.previous_version,row.created_at);
 +      }).immediate();

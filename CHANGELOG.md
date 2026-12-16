@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Update semver to 7.8.6 in the app and packager, and to 6.3.2 for development
+  tools that require version 6, to address GHSA-rfgr-cjwv-66j6.
+- Search Intune apps from any page by name, publisher, version or known package ID.
+  Recent apps stay in the signed-in tab. Save named searches and filters in Apps
+  and App updates without saving a bulk selection or approval.
+- Home shows when checks last reported and separates the running version from
+  the last upgrade attempt. Deployment details link to the job and distinguish
+  upload progress from device installation observations.
+- Review assignment changes before replacing an app. IntuneGet checks the live
+  source again before starting. App updates separates skipped and unconfirmed
+  starts from failures and can select unchanged failures for another review.
+- Reports adds automatic update coverage, waiting versions, stale checks and a
+  monthly management CSV. SQLite migration 29 retains 90 Maryland calendar days
+  of installation counts by app copy. Missing checks stay blank.
+- App updates loads details as rows become visible. The dashboard warns when
+  offline and rejects offline React Query writes instead of queuing them.
 - Apps replaces Inventory. Open an app to check its groups and installation results.
   Filter by status, including No install assignments, or expand Assignment checks
   to review group changes. App updates handles newer versions and publishing.

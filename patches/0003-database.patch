@@ -430,7 +430,7 @@ index 000000000..e889fb294
 +}
 diff --git a/lib/db/hrm-upstream-upgrade.test.ts b/lib/db/hrm-upstream-upgrade.test.ts
 new file mode 100644
-index 000000000..c9c0cfab3
+index 000000000..3536a38e6
 --- /dev/null
 +++ b/lib/db/hrm-upstream-upgrade.test.ts
 @@ -0,0 +1,23 @@
@@ -446,16 +446,16 @@ index 000000000..c9c0cfab3
 +  db.prepare('INSERT INTO packaging_jobs(id,user_id,winget_id,version,display_name,installer_type,installer_url,status,package_config) VALUES(?,?,?,?,?,?,?,?,?)').run('job','fixture-user','Example.App','1.0','Example app','exe','https://example.test/app.exe','deployed',config);
 +  const before=db.prepare('SELECT * FROM app_update_policies').all();
 +  runSqliteMigrations(db);runSqliteMigrations(db);
-+  expect(db.pragma('user_version',{simple:true})).toBe(28);expect(db.prepare('SELECT * FROM app_update_policies').all()).toEqual(before);
++  expect(db.pragma('user_version',{simple:true})).toBe(29);expect(db.prepare('SELECT * FROM app_update_policies').all()).toEqual(before);
 +  expect(db.prepare('SELECT package_config,callback_run_id FROM packaging_jobs WHERE id=?').get('job')).toEqual({package_config:config,callback_run_id:null});
 +  expect((db.pragma('table_info(hrm_installation_policies)') as {name:string}[]).some(row=>row.name==='restart_pilot_target')).toBe(true);
 + }finally{db.close()}
 +});
 +it('handles an existing plain upstream v0.8.6 version9 database without skipping HRM webhooks',()=>{
-+ const db=new Database(':memory:');try{seed(db,8);db.exec('ALTER TABLE packaging_jobs ADD COLUMN callback_run_id TEXT');db.pragma('user_version=9');runSqliteMigrations(db);expect(db.prepare("SELECT name FROM sqlite_master WHERE name='webhook_configurations'").get()).toBeTruthy();expect(db.pragma('user_version',{simple:true})).toBe(28)}finally{db.close()}
++ const db=new Database(':memory:');try{seed(db,8);db.exec('ALTER TABLE packaging_jobs ADD COLUMN callback_run_id TEXT');db.pragma('user_version=9');runSqliteMigrations(db);expect(db.prepare("SELECT name FROM sqlite_master WHERE name='webhook_configurations'").get()).toBeTruthy();expect(db.pragma('user_version',{simple:true})).toBe(29)}finally{db.close()}
 +});
 +it('creates the complete combined schema on a fresh installation',()=>{
-+ const db=new Database(':memory:');try{runSqliteMigrations(db);expect(db.pragma('user_version',{simple:true})).toBe(28);expect(db.prepare('SELECT callback_run_id FROM packaging_jobs').all()).toEqual([]);expect(db.prepare('SELECT restart_pilot_target FROM hrm_installation_policies').all()).toEqual([])}finally{db.close()}
++ const db=new Database(':memory:');try{runSqliteMigrations(db);expect(db.pragma('user_version',{simple:true})).toBe(29);expect(db.prepare('SELECT callback_run_id FROM packaging_jobs').all()).toEqual([]);expect(db.prepare('SELECT restart_pilot_target FROM hrm_installation_policies').all()).toEqual([])}finally{db.close()}
 +});
 diff --git a/lib/db/sqlite-auto-update.test.ts b/lib/db/sqlite-auto-update.test.ts
 index 40dd1b163..2a1550f67 100644
@@ -550,10 +550,10 @@ index cd20601e3..704e4b3dc 100644
      );
      db.close();
 diff --git a/lib/db/sqlite-migrations.ts b/lib/db/sqlite-migrations.ts
-index f598a05d4..2ce7d48af 100644
+index f598a05d4..59cfeb2e8 100644
 --- a/lib/db/sqlite-migrations.ts
 +++ b/lib/db/sqlite-migrations.ts
-@@ -308,7 +308,258 @@ export const MIGRATIONS: SqliteMigration[] = [
+@@ -308,9 +308,278 @@ export const MIGRATIONS: SqliteMigration[] = [
    },
    {
      version: 9,
@@ -812,8 +812,28 @@ index f598a05d4..2ce7d48af 100644
 +    name: 'authenticated callback run ownership (upstream v0.8.6)',
      up: db => addColumnIfMissing(db, 'packaging_jobs', 'callback_run_id', 'TEXT'),
    },
++  {
++    version: 29,
++    name: 'aggregate install observations and version-specific update age',
++    up: db => {
++      // Legacy detected_at could belong to a different release. Neither that date
++      // nor the mutable current install counts are evidence of historical checks.
++      addColumnIfMissing(db, 'update_check_results', 'version_seen_at', 'TEXT');
++      db.exec(`CREATE TABLE IF NOT EXISTS hrm_install_history (
++        tenant_id TEXT NOT NULL, app_id TEXT NOT NULL COLLATE NOCASE, user_id TEXT NOT NULL,
++        checked_at TEXT NOT NULL, day TEXT NOT NULL, display_name TEXT NOT NULL,
++        installed INTEGER NOT NULL, failed INTEGER NOT NULL, pending INTEGER NOT NULL,
++        not_installed INTEGER NOT NULL, not_applicable INTEGER NOT NULL, other INTEGER NOT NULL,
++        PRIMARY KEY (tenant_id, app_id, checked_at)
++      );
++      CREATE INDEX IF NOT EXISTS hrm_history_days ON hrm_install_history(tenant_id, day, app_id, checked_at DESC);
++      CREATE INDEX IF NOT EXISTS hrm_history_expiry ON hrm_install_history(day);`);
++    },
++  },
  ];
-@@ -325,6 +576,16 @@ export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {
+
+ export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {
+@@ -325,6 +594,16 @@ export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {
   */
  export function runSqliteMigrations(db: BetterSqlite3.Database): void {
    const currentVersion = getSqliteSchemaVersion(db);
@@ -831,10 +851,10 @@ index f598a05d4..2ce7d48af 100644
      (a, b) => a.version - b.version
    );
 diff --git a/lib/db/sqlite.ts b/lib/db/sqlite.ts
-index 5f548532d..d9a8d6e61 100644
+index 5f548532d..a118736a2 100644
 --- a/lib/db/sqlite.ts
 +++ b/lib/db/sqlite.ts
-@@ -1,10 +1,30 @@
+@@ -1,10 +1,31 @@
 +import { newestTenantRows } from './tenant-updates';
 +import { orphanDeploymentEvidence } from './discovery-evidence';
 +import { REPORT_JOB_FIELDS, type DiscoveryJobEvidence, type ReportJob } from './types';
@@ -857,6 +877,7 @@ index 5f548532d..d9a8d6e61 100644
 +import { createInstallerBlockStore } from '@/lib/hrm/installer-block';
 +import { createPausedAlertStore } from '@/lib/hrm/paused-auto-update';
 +import { createAppInsightsStore } from '@/lib/hrm/app-insights-store';
++import { createInstallHistory } from '@/lib/analytics/install-history';
  import { syncSqliteAutoUpdate } from './sqlite-auto-update';
 +import { planDeployedVersionSync } from '@/lib/hrm/deployed-version-sync';
 +import { VERSION_SYNC_KEEP, VERSION_SYNC_KEEP_MS } from '@/lib/hrm/version-sync-health';
@@ -865,7 +886,7 @@ index 5f548532d..d9a8d6e61 100644
  import type { PackageAssignment, IntuneAppCategorySelection } from '@/types/upload';
  import type { Json } from '@/types/database';
  import type { SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
-@@ -21,6 +41,8 @@ import type {
+@@ -21,6 +42,8 @@ import type {
    AutoUpdateHistoryQuery,
    UpdateCheckResult,
    UpdateCheckQuery,
@@ -874,7 +895,7 @@ index 5f548532d..d9a8d6e61 100644
    CuratedLicenceAttestationRecord,
    CuratedLicenceAttestationInput,
    ClaimedAppInput,
-@@ -32,6 +54,7 @@ import type {
+@@ -32,6 +55,7 @@ import type {
    AutoUpdateHistoryWithPolicy,
    AutoUpdateStatus,
  } from '@/types/update-policies';
@@ -882,7 +903,7 @@ index 5f548532d..d9a8d6e61 100644
  import { runSqliteMigrations } from './sqlite-migrations';
  import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
  
-@@ -197,6 +220,201 @@ export const sqliteManualMappings = {
+@@ -197,6 +221,214 @@ export const sqliteManualMappings = {
    },
  };
  
@@ -996,11 +1017,20 @@ index 5f548532d..d9a8d6e61 100644
 +export const sqliteInstallerBlocks = createInstallerBlockStore(getDb);
 +export const sqlitePausedAlerts = createPausedAlertStore(getDb);
 +export const sqliteAppInsights = createAppInsightsStore(getDb);
++export const sqliteInstallHistory = createInstallHistory(getDb);
 +export const sqliteRollbacks = createRollbackStore(getDb);
 +export const sqliteRetirements = createRetireStore(getDb);
 +export const sqliteRollbackReadiness = createRollbackReadinessStore(getDb);
 +// HRM patch 0042
 +export const sqliteOldCopies = createOldCopyStore(getDb);
++
++/** Unlike a job export, monthly totals need only the start time and outcome. */
++export function sqliteManagementJobs(tenant: string, owner: string | null, start: string, end: string) {
++  return getDb().prepare(`SELECT created_at, status FROM packaging_jobs
++    WHERE tenant_id = ? AND archived_at IS NULL AND (? IS NULL OR user_id = ?)
++    AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)`)
++    .iterate(tenant, owner, owner, start, end) as Iterable<{created_at: string; status: string}>;
++}
 +
 +export const sqliteInstallStatus: InstallStatusStore = {
 +  async lastAttempt(tenant,app) { return (getDb().prepare('SELECT attempted_at FROM hrm_install_attempts WHERE tenant_id=? AND app_id=?').get(tenant,app) as {attempted_at:string}|undefined)?.attempted_at ?? ''; },
@@ -1012,16 +1042,19 @@ index 5f548532d..d9a8d6e61 100644
 +    return row ? installStatusRow(row) : null;
 +  },
 +  async save(record) {
-+    getDb()
-+      .prepare(`INSERT INTO hrm_app_install_status (tenant_id, intune_app_id, user_id, display_name, installed, failed, pending, not_applicable, other, top_errors, previous_failed, alerted_on, checked_at, not_installed)
++    const database = getDb();
++    const save = database.prepare(`INSERT INTO hrm_app_install_status (tenant_id, intune_app_id, user_id, display_name, installed, failed, pending, not_applicable, other, top_errors, previous_failed, alerted_on, checked_at, not_installed)
 +        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 +        ON CONFLICT (tenant_id, intune_app_id) DO UPDATE SET user_id = excluded.user_id, display_name = excluded.display_name,
 +          installed = excluded.installed, failed = excluded.failed, pending = excluded.pending, not_applicable = excluded.not_applicable,
 +          other = excluded.other, not_installed = excluded.not_installed, top_errors = excluded.top_errors, previous_failed = excluded.previous_failed,
-+          alerted_on = excluded.alerted_on, checked_at = excluded.checked_at`)
-+      .run(record.tenant_id, record.intune_app_id, record.user_id, record.display_name, record.installed, record.failed, record.pending,
++          alerted_on = excluded.alerted_on, checked_at = excluded.checked_at`);
++    database.transaction(() => {
++      save.run(record.tenant_id, record.intune_app_id, record.user_id, record.display_name, record.installed, record.failed, record.pending,
 +        record.notApplicable, record.other, JSON.stringify(record.topErrors), record.previous_failed, record.alerted_on, record.checked_at, record.notInstalled ?? 0);
-+    sqliteAppInsights.install(record.tenant_id, record.intune_app_id, record.checked_at, record);
++      sqliteInstallHistory.record(record);
++      sqliteAppInsights.install(record.tenant_id, record.intune_app_id, record.checked_at, record);
++    })();
 +  },
 +  async markAlerted(records, day) {
 +    const database = getDb();
@@ -1035,6 +1068,7 @@ index 5f548532d..d9a8d6e61 100644
 +  },
 +  async removeMissing(keep) {
 +    const database = getDb();
++    sqliteInstallHistory.prune();
 +    const wanted = new Set(keep.map((k) => `${k.tenantId}|${k.intuneAppId}`));
 +    const rows = database.prepare('SELECT tenant_id, intune_app_id FROM hrm_app_install_status').all() as Array<{ tenant_id: string; intune_app_id: string }>;
 +    const remove = database.prepare('DELETE FROM hrm_app_install_status WHERE tenant_id = ? AND intune_app_id = ?');
@@ -1084,7 +1118,7 @@ index 5f548532d..d9a8d6e61 100644
  /** SQLite implementation of the database adapter. */
  export const sqliteDb: DatabaseAdapter = {
    customAppDefinitions: {
-@@ -247,17 +465,28 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -247,17 +479,28 @@ export const sqliteDb: DatabaseAdapter = {
        return row ? parseJobRow(row) : null;
      },
 
@@ -1116,7 +1150,7 @@ index 5f548532d..d9a8d6e61 100644
            AND status = 'deployed' AND archived_at IS NULL${appFilter}
          ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT 1
        `).get(...values) as Record<string, unknown> | undefined;
-@@ -278,6 +507,16 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -278,6 +521,16 @@ export const sqliteDb: DatabaseAdapter = {
        return rows.map(parseJobRow);
      },
  
@@ -1133,7 +1167,7 @@ index 5f548532d..d9a8d6e61 100644
      async getAnalyticsJobs(scope: AnalyticsJobScope): Promise<AnalyticsJob[]> {
        const key = scope.tenantId === undefined ? 'user_id' : 'tenant_id';
        const identity = scope.tenantId ?? scope.userId;
-@@ -291,16 +530,35 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -291,16 +544,35 @@ export const sqliteDb: DatabaseAdapter = {
        return rows;
      },
  
@@ -1174,7 +1208,7 @@ index 5f548532d..d9a8d6e61 100644
        return rows.map(parseJobRow);
      },
 
-@@ -647,6 +905,34 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -647,6 +919,34 @@ export const sqliteDb: DatabaseAdapter = {
        return row ?? null;
      },
  
@@ -1209,7 +1243,7 @@ index 5f548532d..d9a8d6e61 100644
      async listAll(limit: number = 1000): Promise<UploadHistoryRecord[]> {
        const database = getDb();
        return database
-@@ -660,18 +946,18 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -660,18 +960,18 @@ export const sqliteDb: DatabaseAdapter = {
        const database = getDb();
        const stmt = tenantId
          ? database.prepare(
@@ -1234,7 +1268,7 @@ index 5f548532d..d9a8d6e61 100644
        return row ? parsePolicyRow(row) : null;
      },
  
-@@ -679,9 +965,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -679,9 +979,9 @@ export const sqliteDb: DatabaseAdapter = {
        const database = getDb();
        const row = database
          .prepare(
@@ -1246,7 +1280,7 @@ index 5f548532d..d9a8d6e61 100644
        return row ? parsePolicyRow(row) : null;
      },
  
-@@ -690,7 +976,7 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -690,7 +990,7 @@ export const sqliteDb: DatabaseAdapter = {
        const rows = database
          .prepare('SELECT * FROM app_update_policies ORDER BY updated_at DESC')
          .all() as Record<string, unknown>[];
@@ -1255,7 +1289,7 @@ index 5f548532d..d9a8d6e61 100644
      },
  
      async upsert(
-@@ -743,31 +1029,31 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -743,31 +1043,31 @@ export const sqliteDb: DatabaseAdapter = {
        return parsePolicyRow(row);
      },
  
@@ -1295,7 +1329,7 @@ index 5f548532d..d9a8d6e61 100644
        return result.changes > 0;
      },
    },
-@@ -805,6 +1091,11 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -805,6 +1105,11 @@ export const sqliteDb: DatabaseAdapter = {
        return parseHistoryRow(row);
      },
  
@@ -1307,7 +1341,7 @@ index 5f548532d..d9a8d6e61 100644
      async update(id: string, data: Partial<AutoUpdateHistory>): Promise<AutoUpdateHistory | null> {
        const database = getDb();
        const { clause, values } = buildSetClause(data as Record<string, unknown>);
-@@ -827,17 +1118,17 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -827,17 +1132,17 @@ export const sqliteDb: DatabaseAdapter = {
  
      async list(userId: string, query: AutoUpdateHistoryQuery): Promise<AutoUpdateHistoryWithPolicy[]> {
        const database = getDb();
@@ -1331,7 +1365,7 @@ index 5f548532d..d9a8d6e61 100644
        if (query.status) {
          conditions.push('h.status = ?');
          values.push(query.status);
-@@ -848,12 +1139,14 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -848,12 +1153,14 @@ export const sqliteDb: DatabaseAdapter = {
            h.*,
            p.winget_id AS policy_winget_id,
            p.tenant_id AS policy_tenant_id,
@@ -1349,7 +1383,7 @@ index 5f548532d..d9a8d6e61 100644
          LIMIT ? OFFSET ?
        `);
 
-@@ -874,6 +1167,13 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -874,6 +1181,13 @@ export const sqliteDb: DatabaseAdapter = {
            tenant_id: row.policy_tenant_id as string,
          },
          display_name: (row.packaging_display_name as string | null) ?? undefined,
@@ -1363,7 +1397,7 @@ index 5f548532d..d9a8d6e61 100644
        }));
      },
  
-@@ -897,12 +1197,8 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -897,12 +1211,8 @@ export const sqliteDb: DatabaseAdapter = {
    updateCheckResults: {
      async list(userId: string, query: UpdateCheckQuery): Promise<UpdateCheckResult[]> {
        const database = getDb();
@@ -1378,7 +1412,7 @@ index 5f548532d..d9a8d6e61 100644
        if (!query.includeDismissed) {
          conditions.push('dismissed_at IS NULL');
        }
-@@ -911,9 +1207,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -911,9 +1221,9 @@ export const sqliteDb: DatabaseAdapter = {
        }
        const rows = database
          .prepare(
@@ -1390,8 +1424,22 @@ index 5f548532d..d9a8d6e61 100644
        return rows.map(parseCheckResultRow);
      },
  
-@@ -941,6 +1237,11 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -933,14 +1243,23 @@ export const sqliteDb: DatabaseAdapter = {
+           `INSERT INTO update_check_results (
+              id, user_id, tenant_id, winget_id, intune_app_id, display_name,
+              current_version, latest_version, is_critical, is_managed, large_icon_type,
+-             large_icon_value, notified_at, dismissed_at, detected_at, updated_at
+-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++             large_icon_value, notified_at, dismissed_at, detected_at, updated_at, version_seen_at
++           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (user_id, tenant_id, winget_id, intune_app_id) DO UPDATE SET
+              display_name = excluded.display_name,
+              current_version = excluded.current_version,
               latest_version = excluded.latest_version,
++             detected_at = CASE WHEN update_check_results.latest_version = excluded.latest_version
++               THEN COALESCE(update_check_results.version_seen_at, excluded.detected_at) ELSE excluded.detected_at END,
++             version_seen_at = CASE WHEN update_check_results.latest_version = excluded.latest_version
++               THEN COALESCE(update_check_results.version_seen_at, excluded.version_seen_at) ELSE excluded.version_seen_at END,
               is_critical = excluded.is_critical,
               is_managed = excluded.is_managed,
 +             notified_at = CASE
@@ -1402,7 +1450,17 @@ index 5f548532d..d9a8d6e61 100644
               updated_at = excluded.updated_at`
          )
          .run(
-@@ -971,7 +1272,7 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -959,7 +1278,8 @@ export const sqliteDb: DatabaseAdapter = {
+           record.notified_at ?? null,
+           record.dismissed_at ?? null,
+           record.detected_at || now,
+-          record.updated_at || now
++          record.updated_at || now,
++          record.detected_at || now
+         );
+
+       const row = database
+@@ -971,7 +1291,7 @@ export const sqliteDb: DatabaseAdapter = {
        return parseCheckResultRow(row);
      },
  
@@ -1411,7 +1469,7 @@ index 5f548532d..d9a8d6e61 100644
        if (ids.length === 0) return 0;
        const database = getDb();
        const placeholders = ids.map(() => '?').join(', ');
-@@ -979,9 +1280,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -979,9 +1299,9 @@ export const sqliteDb: DatabaseAdapter = {
          .prepare(
            `UPDATE update_check_results
             SET dismissed_at = ?, updated_at = ?
@@ -1423,7 +1481,7 @@ index 5f548532d..d9a8d6e61 100644
        return result.changes;
      },
  
-@@ -1010,6 +1311,63 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -1010,6 +1330,63 @@ export const sqliteDb: DatabaseAdapter = {
          .run(userId, tenantId, ...values);
        return result.changes;
      },
@@ -1438,21 +1496,21 @@ index 5f548532d..d9a8d6e61 100644
 +        const plan = planDeployedVersionSync(rows, deployed, new Date().toISOString());
 +        const remove = database.prepare('DELETE FROM update_check_results WHERE id = ?');
 +        for (const id of plan.deleteIds) remove.run(id);
-+        const row = plan.replacement;
++        const row = plan.replacement as (UpdateCheckResult & { version_seen_at?: string | null }) | null;
 +        if (!row) return { removed: plan.deleteIds.length, updated: 0 };
 +        database
 +          .prepare(
 +            `INSERT INTO update_check_results (
 +               id, user_id, tenant_id, winget_id, intune_app_id, display_name,
 +               current_version, latest_version, is_critical, is_managed, large_icon_type,
-+               large_icon_value, notified_at, dismissed_at, detected_at, updated_at
-+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
++               large_icon_value, notified_at, dismissed_at, detected_at, updated_at, version_seen_at
++             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 +          )
 +          .run(
 +            row.id, row.user_id, row.tenant_id, row.winget_id, row.intune_app_id, row.display_name,
 +            row.current_version, row.latest_version, row.is_critical ? 1 : 0, row.is_managed === false ? 0 : 1,
 +            row.large_icon_type ?? null, row.large_icon_value ?? null, row.notified_at ?? null,
-+            row.dismissed_at ?? null, row.detected_at, row.updated_at
++            row.dismissed_at ?? null, row.detected_at, row.updated_at, row.version_seen_at ?? null
 +          );
 +        return { removed: plan.deleteIds.length - 1, updated: 1 };
 +      })();
@@ -1487,7 +1545,7 @@ index 5f548532d..d9a8d6e61 100644
    },
  
    curatedLicenceAttestations: {
-@@ -1138,3 +1496,7 @@ export function closeSqliteDb(): void {
+@@ -1138,3 +1515,7 @@ export function closeSqliteDb(): void {
      db = null;
    }
  }

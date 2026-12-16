@@ -16,10 +16,10 @@ index 7987a53b6..5b0d405c9 100644
    );
  }
 diff --git a/app/(app)/dashboard/updates/page.tsx b/app/(app)/dashboard/updates/page.tsx
-index b5d2996a2..56dd40c14 100644
+index b5d2996a2..a0ddfb566 100644
 --- a/app/(app)/dashboard/updates/page.tsx
 +++ b/app/(app)/dashboard/updates/page.tsx
-@@ -1,6 +1,14 @@
+@@ -1,6 +1,15 @@
  'use client';
 +import { VersionCheckStatus } from '@/components/hrm/VersionDiscovery';
 +import { StartupInstallations, StartupInstallationsAlert } from '@/components/hrm/StartupInstallations';
@@ -29,12 +29,13 @@ index b5d2996a2..56dd40c14 100644
 +import { AppIcon } from '@/components/AppIcon';
  
  import type { AutoUpdateScope } from '@/types/update-policies';
-+import { deploymentLink, updateSelection } from '@/lib/hrm/update-selection';
++import { deploymentLink, updateSelection, failedSelection, updateTarget, type BatchItem } from '@/lib/hrm/update-selection';
++import { SavedViews, useViewScope } from '@/components/hrm/SavedViews';
 +import { usePilots } from '@/hooks/usePilots';
  
  import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
  import { T, Var } from "gt-next";
-@@ -17,11 +25,15 @@ import {
+@@ -17,11 +26,15 @@ import {
    Search,
    XCircle,
    ArrowUpDown,
@@ -50,7 +51,7 @@ index b5d2996a2..56dd40c14 100644
  } from 'lucide-react';
  import { Button } from '@/components/ui/button';
  import { Input } from '@/components/ui/input';
-@@ -41,26 +53,36 @@ import {
+@@ -41,26 +54,36 @@ import {
    DropdownMenuSeparator,
    DropdownMenuLabel,
  } from '@/components/ui/dropdown-menu';
@@ -91,7 +92,7 @@ index b5d2996a2..56dd40c14 100644
  
  const sortLabels: Record<SortOption, string> = {
    name: 'Name (A-Z)',
-@@ -69,6 +91,9 @@ const sortLabels: Record<SortOption, string> = {
+@@ -69,6 +92,9 @@ const sortLabels: Record<SortOption, string> = {
    detected: 'Oldest first',
  };
  
@@ -101,7 +102,7 @@ index b5d2996a2..56dd40c14 100644
  export default function UpdatesPage() {
    const router = useRouter();
    const [search, setSearch] = useState('');
-@@ -78,14 +103,29 @@ export default function UpdatesPage() {
+@@ -78,14 +104,30 @@ export default function UpdatesPage() {
    const [sortBy, setSortBy] = useState<SortOption>('severity');
    const [activeTab, setActiveTab] = useState<'available' | 'history'>('available');
    const [updatingIds, setUpdatingIds] = useState<Set<string>>(new Set());
@@ -129,10 +130,11 @@ index b5d2996a2..56dd40c14 100644
      completed: number;
      failed: number;
 +    unconfirmed?: number;
++    skipped?: number;
      total: number;
      errors: { name: string; error: string }[];
    }>({ phase: 'confirm', completed: 0, failed: 0, total: 0, errors: [] });
-@@ -97,6 +137,17 @@ export default function UpdatesPage() {
+@@ -97,6 +139,17 @@ export default function UpdatesPage() {
      (tenant) => tenant.is_active && tenant.consent_status === 'granted' && Boolean(tenant.tenant_id)
    );
    const mspTenantSelectionRequired = isMspUser && hasGrantedManagedTenants && !selectedTenantId;
@@ -150,7 +152,7 @@ index b5d2996a2..56dd40c14 100644
  
    // Data hooks
    const {
-@@ -107,24 +158,17 @@ export default function UpdatesPage() {
+@@ -107,24 +160,17 @@ export default function UpdatesPage() {
      isFetching: isFetchingUpdates,
    } = useAvailableUpdates({
      tenantId,
@@ -179,7 +181,7 @@ index b5d2996a2..56dd40c14 100644
 
    // Filter and sort updates
    const filteredUpdates = useMemo(() => {
-@@ -132,7 +176,7 @@ export default function UpdatesPage() {
+@@ -132,7 +178,7 @@ export default function UpdatesPage() {
 
      // Search filter
      if (search.trim()) {
@@ -188,7 +190,7 @@ index b5d2996a2..56dd40c14 100644
        result = result.filter(
          (update) =>
            update.display_name.toLowerCase().includes(searchLower) ||
-@@ -150,7 +194,7 @@ export default function UpdatesPage() {
+@@ -150,7 +196,7 @@ export default function UpdatesPage() {
  
      // Sort
      result = [...result].sort((a, b) => {
@@ -197,7 +199,7 @@ index b5d2996a2..56dd40c14 100644
          case 'name':
            return a.display_name.localeCompare(b.display_name);
          case 'severity': {
-@@ -174,34 +218,31 @@ export default function UpdatesPage() {
+@@ -174,34 +220,45 @@ export default function UpdatesPage() {
      });
  
      return result;
@@ -248,12 +250,26 @@ index b5d2996a2..56dd40c14 100644
 +    return updateSelection(filteredUpdates, new Set(active), selection);
 +  }, [filteredUpdates, pilots.data, selection]);
 +  const eligibleIds = new Set(eligible.map(app => app.id));
++  const scope = useViewScope();
++  const receiptKey = scope && `hrm:batch:${scope}`;
++  const [receipt, setReceipt] = useState<{ key: string; items: BatchItem[] } | null>(null);
++  useEffect(() => {
++    if (!receiptKey) return;
++    try {
++      const items = JSON.parse(sessionStorage.getItem(receiptKey) ?? '[]');
++      if (Array.isArray(items) && items.every(row => typeof row?.target === 'string' && (!row.job || typeof row.job === 'string'))) {
++        setReceipt({ key: receiptKey, items });
++      }
++    } catch { /* Recovery is optional when browser storage is blocked. */ }
++  }, [receiptKey]);
++  const lastBatch = receipt?.key === receiptKey ? receipt.items : [];
++  const retryIds = failedSelection(eligible, lastBatch);
 +  const actionsDisabled = checksPending || checksFailed || !!updatesError || mspTenantSelectionRequired;
 +  const reviewChanged = actionsDisabled || reviewKey !== selectionKey;
 
    // Update type counts for filter
    const updateTypeCounts = useMemo(() => {
-@@ -215,7 +256,7 @@ export default function UpdatesPage() {
+@@ -215,7 +272,7 @@ export default function UpdatesPage() {
  
    // Oldest critical update age
    const oldestCriticalAge = (() => {
@@ -262,7 +278,7 @@ index b5d2996a2..56dd40c14 100644
      if (criticals.length === 0) return null;
      const oldest = criticals.reduce((prev, curr) =>
        new Date(prev.detected_at) < new Date(curr.detected_at) ? prev : curr
-@@ -229,21 +270,29 @@ export default function UpdatesPage() {
+@@ -229,21 +286,30 @@ export default function UpdatesPage() {
    })();
  
    // Handlers
@@ -284,6 +300,7 @@ index b5d2996a2..56dd40c14 100644
 -      if (result?.success) {
 -        router.push('/dashboard/uploads');
 +      const [result] = response.results;
++      if (result.unconfirmed) throw new UpdateStartUnconfirmed();
 +      if (result.success) {
 +        router.push(deploymentLink(result.packaging_job_id ? [result.packaging_job_id] : []));
        } else {
@@ -298,7 +315,7 @@ index b5d2996a2..56dd40c14 100644
        const message = error instanceof Error ? error.message : 'The update could not be triggered.';
        toast.error(message);
      } finally {
-@@ -253,7 +302,7 @@ export default function UpdatesPage() {
+@@ -253,7 +319,7 @@ export default function UpdatesPage() {
          return next;
        });
      }
@@ -307,7 +324,7 @@ index b5d2996a2..56dd40c14 100644
  
    const handleTriggerUpdate = useCallback(async (update: AvailableUpdate) => {
      // Confirm before updating an app that is new to IntuneGet OR not managed by
-@@ -280,18 +329,20 @@ export default function UpdatesPage() {
+@@ -280,18 +346,20 @@ export default function UpdatesPage() {
    // pending update is for an app IntuneGet did not deploy/claim/map.
    const pendingIsUnmanaged = !!pendingNewAppUpdate && !pendingNewAppUpdate.is_managed;
  
@@ -334,7 +351,7 @@ index b5d2996a2..56dd40c14 100644
          policy_type: policyType,
        });
        refetchUpdates();
-@@ -304,13 +355,28 @@ export default function UpdatesPage() {
+@@ -304,13 +372,35 @@ export default function UpdatesPage() {
      }
    }, [updatePolicy, refetchUpdates]);
  
@@ -360,34 +377,57 @@ index b5d2996a2..56dd40c14 100644
      let completed = 0;
      let failed = 0;
 +    let unconfirmed = 0;
++    let skipped = 0;
++    const items: BatchItem[] = [];
++    function saveBatch() {
++      if (!receiptKey) return;
++      setReceipt({ key: receiptKey, items: [...items] });
++      try { sessionStorage.setItem(receiptKey, JSON.stringify(items)); } catch { /* Keep the in-memory result. */ }
++    }
      const errors: { name: string; error: string }[] = [];
 
      try {
-@@ -323,54 +389,75 @@ export default function UpdatesPage() {
+@@ -318,59 +408,87 @@ export default function UpdatesPage() {
+       const batchSize = 10;
+       for (let i = 0; i < eligibleForBulkUpdate.length; i += batchSize) {
+         const batch = eligibleForBulkUpdate.slice(i, i + batchSize);
++        for (const app of batch) items.push({ target: updateTarget(app), state: 'unconfirmed' });
++        saveBatch();
+         try {
+           const response: TriggerUpdateResponse = await triggerUpdate({
              updates: batch.map((u) => ({
                winget_id: u.winget_id,
                tenant_id: u.tenant_id,
 +              ...bulkReviewed?.find(row=>row.winget_id===u.winget_id&&row.tenant_id===u.tenant_id),
              })),
            });
-           completed += response.triggered;
-           failed += response.failed;
-           for (const result of response.results) {
+-          completed += response.triggered;
+-          failed += response.failed;
+-          for (const result of response.results) {
 -            if (!result.success && result.error) {
 -              const app = batch.find((u) => u.winget_id === result.winget_id);
 -              errors.push({ name: app?.display_name || result.winget_id, error: result.error });
-+            if (result.success && result.packaging_job_id) started.push(result.packaging_job_id);
-+            if (!result.success) {
-+              const app = batch.find((u) => u.winget_id === result.winget_id && u.tenant_id === result.tenant_id);
-+              errors.push({ name: app?.display_name || result.winget_id, error: result.error || 'Could not start this update.' });
-             }
-           }
+-            }
+-          }
++          batch.forEach((app, offset) => {
++            const result = response.results.find(row => row.winget_id === app.winget_id && row.tenant_id === app.tenant_id)!;
++            const item = items[i + offset];
++            if (result.packaging_job_id) { item.job = result.packaging_job_id; started.push(item.job); }
++            if (result.skipped) { skipped++; item.state = 'skipped'; }
++            else if (result.success) { completed++; item.state = 'started'; }
++            else if (result.unconfirmed) unconfirmed++;
++            else { failed++; item.state = 'failed'; }
++            if (item.state !== 'started') errors.push({ name: `${app.display_name} (${item.state})`, error: result.error || 'Check Deployments.' });
++          });
          } catch (err) {
 -          // Entire batch failed
 -          failed += batch.length;
 +          const uncertain = err instanceof UpdateStartUnconfirmed;
 +          if (uncertain) unconfirmed += batch.length;
-+          else failed += batch.length;
++          else {
++            failed += batch.length;
++            for (const item of items.slice(i)) item.state = 'failed';
++          }
            errors.push({
 -            name: `Batch of ${batch.length} apps`,
 -            error: err instanceof Error ? err.message : 'Request failed',
@@ -396,17 +436,18 @@ index b5d2996a2..56dd40c14 100644
            });
          }
 -        setBulkProgress({ phase: 'updating', completed, failed, total, errors });
-+        setBulkProgress({ phase: 'updating', completed, failed: failed + unconfirmed, total, errors });
++        saveBatch();
++        setBulkProgress({ phase: 'updating', completed, failed: failed + unconfirmed + skipped, total, errors });
        }
      } finally {
 +      setJobIds(started);
 +      setSelection(null);
        setUpdatingIds(new Set());
 -      setBulkProgress({ phase: 'done', completed, failed, total, errors });
-+      setBulkProgress({ phase: 'done', completed, failed, unconfirmed, total, errors });
++      setBulkProgress({ phase: 'done', completed, failed, skipped, unconfirmed, total, errors });
      }
 -  }, [eligibleForBulkUpdate, triggerUpdate]);
-+  }, [eligibleForBulkUpdate, triggerUpdate, bulkReviewed, manualReviewEnabled, reviewChanged]);
++  }, [eligibleForBulkUpdate, triggerUpdate, bulkReviewed, manualReviewEnabled, reviewChanged, receiptKey]);
 
 -  const handleRefresh = useCallback(async () => {
 -    await refreshUpdates();
@@ -467,7 +508,7 @@ index b5d2996a2..56dd40c14 100644
  
    const clearAllFilters = () => {
      setSearch('');
-@@ -378,123 +465,156 @@ export default function UpdatesPage() {
+@@ -378,123 +496,156 @@ export default function UpdatesPage() {
      setUpdateTypeFilter(null);
    };
  
@@ -679,7 +720,7 @@ index b5d2996a2..56dd40c14 100644
                            </Button>
                          </DialogFooter>
                        </>
-@@ -504,7 +624,7 @@ export default function UpdatesPage() {
+@@ -504,7 +655,7 @@ export default function UpdatesPage() {
                        <>
                          <DialogHeader>
                            <DialogTitle>
@@ -688,7 +729,7 @@ index b5d2996a2..56dd40c14 100644
                            </DialogTitle>
                            <DialogDescription>
                              <T>Processing <Var>{bulkProgress.completed + bulkProgress.failed}</Var> of <Var>{bulkProgress.total}</Var> apps</T>
-@@ -520,9 +640,9 @@ export default function UpdatesPage() {
+@@ -520,9 +671,9 @@ export default function UpdatesPage() {
                            <div className="flex items-center justify-center gap-2 text-sm text-text-secondary">
                              <Loader2 className="w-4 h-4 animate-spin text-accent-cyan" />
                              <span>
@@ -700,12 +741,13 @@ index b5d2996a2..56dd40c14 100644
                                )}
                              </span>
                            </div>
-@@ -534,27 +654,14 @@ export default function UpdatesPage() {
+@@ -534,27 +685,15 @@ export default function UpdatesPage() {
                        <>
                          <DialogHeader>
                            <DialogTitle>
 -                            {bulkProgress.failed === 0 ? <T>All updates triggered</T> : <T>Updates completed with errors</T>}
 +                            {bulkProgress.completed} started · {bulkProgress.failed} failed to start
++                            {bulkProgress.skipped ? ` · ${bulkProgress.skipped} skipped` : ''}
 +                            {bulkProgress.unconfirmed ? ` · ${bulkProgress.unconfirmed} unconfirmed` : ''}
                            </DialogTitle>
                            <DialogDescription>
@@ -731,7 +773,7 @@ index b5d2996a2..56dd40c14 100644
                            {bulkProgress.errors.length > 0 && (
                              <div className="max-h-32 overflow-y-auto space-y-1">
                                {bulkProgress.errors.map((err, i) => (
-@@ -569,20 +676,20 @@ export default function UpdatesPage() {
+@@ -569,20 +708,20 @@ export default function UpdatesPage() {
                          <DialogFooter>
                            <Button
                              variant="ghost"
@@ -758,7 +800,7 @@ index b5d2996a2..56dd40c14 100644
                                <ArrowRight className="w-4 h-4 ml-1.5" />
                              </Button>
                            )}
-@@ -593,11 +700,52 @@ export default function UpdatesPage() {
+@@ -593,11 +732,52 @@ export default function UpdatesPage() {
                  </Dialog>
                </>
              )}
@@ -814,7 +856,7 @@ index b5d2996a2..56dd40c14 100644
        <Dialog open={newAppDialogOpen} onOpenChange={setNewAppDialogOpen}>
          <DialogContent className="bg-bg-surface border-overlay/10">
            <DialogHeader>
-@@ -620,7 +768,7 @@ export default function UpdatesPage() {
+@@ -620,7 +800,7 @@ export default function UpdatesPage() {
                    <>
                      <p>
                        <T><Var><span className="font-medium text-text-primary">{pendingNewAppUpdate?.display_name}</span></Var> was matched
@@ -823,7 +865,7 @@ index b5d2996a2..56dd40c14 100644
                      </p>
                      <ul className="space-y-1.5 text-sm">
                        <li className="flex items-start gap-2">
-@@ -698,7 +846,7 @@ export default function UpdatesPage() {
+@@ -698,7 +878,7 @@ export default function UpdatesPage() {
                    : 'bg-violet-600 hover:bg-violet-700'
                )}
              >
@@ -832,7 +874,7 @@ index b5d2996a2..56dd40c14 100644
              </Button>
            </DialogFooter>
          </DialogContent>
-@@ -711,7 +859,7 @@ export default function UpdatesPage() {
+@@ -711,7 +891,7 @@ export default function UpdatesPage() {
            initial={shouldReduceMotion ? { opacity: 1 } : 'hidden'}
            animate={shouldReduceMotion ? { opacity: 1 } : 'visible'}
            role="alert"
@@ -841,7 +883,7 @@ index b5d2996a2..56dd40c14 100644
          >
            <div className="flex items-center justify-between gap-3">
              <div className="flex items-center gap-3">
-@@ -732,114 +880,73 @@ export default function UpdatesPage() {
+@@ -732,114 +912,73 @@ export default function UpdatesPage() {
                  onClick={() => setShowCriticalOnly(true)}
                  className="text-status-warning hover:text-status-warning hover:bg-status-warning/10 text-xs font-medium flex-shrink-0"
                >
@@ -989,7 +1031,7 @@ index b5d2996a2..56dd40c14 100644
                      showCriticalOnly
                        ? 'bg-status-warning/20 text-status-warning hover:bg-status-warning/30 border border-status-warning/20'
                        : 'text-text-secondary hover:text-text-primary'
-@@ -850,17 +957,17 @@ export default function UpdatesPage() {
+@@ -850,17 +989,17 @@ export default function UpdatesPage() {
                    {criticalCount > 0 && (
                      <span className="ml-1 tabular-nums">{criticalCount}</span>
                    )}
@@ -1011,7 +1053,7 @@ index b5d2996a2..56dd40c14 100644
                      showUnmanaged
                        ? 'bg-accent-violet/20 text-accent-violet hover:bg-accent-violet/30 border border-accent-violet/20'
                        : 'text-text-secondary hover:text-text-primary'
-@@ -868,16 +975,29 @@ export default function UpdatesPage() {
+@@ -868,16 +1007,29 @@ export default function UpdatesPage() {
                  >
                    <ShieldOff className="w-3.5 h-3.5 mr-1.5" />
                    <T>Unmanaged</T>
@@ -1044,7 +1086,7 @@ index b5d2996a2..56dd40c14 100644
                          updateTypeFilter
                            ? 'bg-accent-cyan/20 text-accent-cyan hover:bg-accent-cyan/30 border border-accent-cyan/20'
                            : 'text-text-secondary hover:text-text-primary'
-@@ -887,10 +1007,11 @@ export default function UpdatesPage() {
+@@ -887,10 +1039,11 @@ export default function UpdatesPage() {
                        {updateTypeFilter ? <T>{updateTypeFilter.charAt(0).toUpperCase() + updateTypeFilter.slice(1)}</T> : <T>Type</T>}
                      </Button>
                    </DropdownMenuTrigger>
@@ -1058,7 +1100,7 @@ index b5d2996a2..56dd40c14 100644
                        onClick={() => setUpdateTypeFilter(null)}
                        className={cn('text-sm', !updateTypeFilter && 'text-accent-cyan')}
                      >
-@@ -898,6 +1019,7 @@ export default function UpdatesPage() {
+@@ -898,6 +1051,7 @@ export default function UpdatesPage() {
                        {!updateTypeFilter && <CheckCircle2 className="w-3.5 h-3.5 ml-auto text-accent-cyan" />}
                      </DropdownMenuItem>
                      <DropdownMenuItem
@@ -1066,7 +1108,7 @@ index b5d2996a2..56dd40c14 100644
                        onClick={() => setUpdateTypeFilter('major')}
                        className={cn('text-sm', updateTypeFilter === 'major' && 'text-status-warning')}
                      >
-@@ -905,6 +1027,7 @@ export default function UpdatesPage() {
+@@ -905,6 +1059,7 @@ export default function UpdatesPage() {
                        <span className="ml-auto text-[11px] text-text-muted tabular-nums">{updateTypeCounts.major}</span>
                      </DropdownMenuItem>
                      <DropdownMenuItem
@@ -1074,7 +1116,7 @@ index b5d2996a2..56dd40c14 100644
                        onClick={() => setUpdateTypeFilter('minor')}
                        className={cn('text-sm', updateTypeFilter === 'minor' && 'text-accent-cyan')}
                      >
-@@ -912,6 +1035,7 @@ export default function UpdatesPage() {
+@@ -912,6 +1067,7 @@ export default function UpdatesPage() {
                        <span className="ml-auto text-[11px] text-text-muted tabular-nums">{updateTypeCounts.minor}</span>
                      </DropdownMenuItem>
                      <DropdownMenuItem
@@ -1082,13 +1124,24 @@ index b5d2996a2..56dd40c14 100644
                        onClick={() => setUpdateTypeFilter('patch')}
                        className={cn('text-sm', updateTypeFilter === 'patch' && 'text-status-success')}
                      >
-@@ -919,34 +1043,35 @@ export default function UpdatesPage() {
+@@ -919,34 +1075,46 @@ export default function UpdatesPage() {
                        <span className="ml-auto text-[11px] text-text-muted tabular-nums">{updateTypeCounts.patch}</span>
                      </DropdownMenuItem>
                    </DropdownMenuContent>
 -                </DropdownMenu>
 +                </DropdownMenu>}
  
++                <SavedViews page="App updates" query={new URLSearchParams({ q: search, sort: effectiveSort,
++                  type: updateTypeFilter ?? '', critical: String(showCriticalOnly), unmanaged: String(showUnmanaged) })}
++                  apply={saved => {
++                    setSearch(saved.get('q') ?? '');
++                    setSortBy(sortOptions.find(option => option === saved.get('sort')) ?? 'type');
++                    const type = saved.get('type');
++                    setUpdateTypeFilter(type === 'major' || type === 'minor' || type === 'patch' ? type : null);
++                    setShowCriticalOnly(supabaseMode && saved.get('critical') === 'true');
++                    setShowUnmanaged(supabaseMode && saved.get('unmanaged') === 'true');
++                    setSelection(new Set()); setBulkReviewed(null); setReviewKey(null);
++                  }} />
                  {/* Sort */}
 -                <DropdownMenu>
 +                {updates.length > 0 && <DropdownMenu>
@@ -1129,7 +1182,7 @@ index b5d2996a2..56dd40c14 100644
                    <div className="flex items-center gap-2">
                      <span className={cn(
                        'text-xs tabular-nums whitespace-nowrap',
-@@ -967,10 +1092,43 @@ export default function UpdatesPage() {
+@@ -967,10 +1135,52 @@ export default function UpdatesPage() {
                      )}
                    </div>
                  )}
@@ -1160,6 +1213,15 @@ index b5d2996a2..56dd40c14 100644
 +
 +        {/* Available Updates Tab */}
 +        <TabsContent value="available" className="mt-0">
++          {lastBatch.length > 0 && reviewKey === null && <div className="mb-3 flex flex-wrap items-center gap-3 text-sm">
++            <span role="status">Last batch: {(['started', 'skipped', 'failed', 'unconfirmed'] as const).map(state => `${lastBatch.filter(item => item.state === state).length} ${state}`).join(' · ')}</span>
++            <button className="text-accent-cyan underline" onClick={() => router.push(deploymentLink(lastBatch.flatMap(item => item.job ? [item.job] : []), lastBatch.filter(item => item.state === 'unconfirmed').length))}>Check Deployments</button>
++            {retryIds.size > 0 && <button className="text-accent-cyan underline" disabled={actionsDisabled} onClick={() => { setBulkReviewed(null); setSelection(retryIds); }}>Select failed for review ({retryIds.size})</button>}
++            <button className="text-text-secondary" onClick={() => {
++              setReceipt(null);
++              try { if (receiptKey) sessionStorage.removeItem(receiptKey); } catch { /* Already dismissed in memory. */ }
++            }}>Dismiss</button>
++          </div>}
 +          {selection && <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-accent-cyan/10 px-3 py-2 text-sm">
 +            <strong role="status">{eligibleForBulkUpdate.length} selected</strong>
 +            <button className="text-accent-cyan hover:underline" onClick={() => setSelection(eligibleIds)}>Select all matching eligible apps ({eligible.length})</button>
@@ -1173,7 +1235,7 @@ index b5d2996a2..56dd40c14 100644
            {mspTenantSelectionRequired ? (
              <AnimatedEmptyState
                icon={Package}
-@@ -980,7 +1138,7 @@ export default function UpdatesPage() {
+@@ -980,7 +1190,7 @@ export default function UpdatesPage() {
                showOrbs={false}
              />
            ) : isLoadingUpdates ? (
@@ -1182,7 +1244,7 @@ index b5d2996a2..56dd40c14 100644
            ) : updatesError ? (
              <AnimatedEmptyState
                icon={XCircle}
-@@ -988,7 +1146,7 @@ export default function UpdatesPage() {
+@@ -988,7 +1198,7 @@ export default function UpdatesPage() {
                description={updatesError.message}
                color="neutral"
                action={{
@@ -1191,7 +1253,7 @@ index b5d2996a2..56dd40c14 100644
                  onClick: () => refetchUpdates(),
                  variant: 'secondary',
                }}
-@@ -997,20 +1155,37 @@ export default function UpdatesPage() {
+@@ -997,20 +1207,37 @@ export default function UpdatesPage() {
              <motion.div
                initial={{ opacity: 0 }}
                animate={{ opacity: 1 }}
@@ -1233,7 +1295,7 @@ index b5d2996a2..56dd40c14 100644
              <AnimatedEmptyState
                icon={Search}
                title={<T>No updates match your filters</T>}
-@@ -1018,66 +1193,203 @@ export default function UpdatesPage() {
+@@ -1018,66 +1245,203 @@ export default function UpdatesPage() {
                color="neutral"
                showOrbs={false}
                action={{
@@ -2533,7 +2595,7 @@ index a983fe2eb..b9e19f124 100644
  
      if (existingRowsError) {
 diff --git a/app/api/updates/trigger/route.ts b/app/api/updates/trigger/route.ts
-index a7a6412be..8b1a126cd 100644
+index a7a6412be..78cb8c190 100644
 --- a/app/api/updates/trigger/route.ts
 +++ b/app/api/updates/trigger/route.ts
 @@ -6,6 +6,8 @@
@@ -2569,12 +2631,15 @@ index a7a6412be..8b1a126cd 100644
      // Limit bulk updates
      if (updateRequests.length > 10) {
        return NextResponse.json(
-@@ -75,6 +79,12 @@ export async function POST(request: NextRequest) {
+@@ -75,6 +79,15 @@ export async function POST(request: NextRequest) {
        );
      }
  
 +    // HRM patch: Update and Update All on the SQLite server.
 +    if (isSqliteMode()) {
++      if (updateRequests.some(req => typeof req.reviewToken !== 'string' || !req.reviewToken)) {
++        return NextResponse.json({ error: 'Review each update in App updates before starting.' }, { status: 409 });
++      }
 +      const result = await runSqliteManualUpdates(getDatabase(), user, updateRequests);
 +      return NextResponse.json(result);
 +    }
@@ -2582,7 +2647,7 @@ index a7a6412be..8b1a126cd 100644
      if (!isSupabaseServerConfigured()) {
        const unavailableError =
          'Update deployment requires Supabase and is not available on this self-hosted deployment';
-@@ -158,9 +168,9 @@ export async function POST(request: NextRequest) {
+@@ -158,9 +171,9 @@ export async function POST(request: NextRequest) {
          const { data: updateResult, error: updateError } = await supabase
            .from('update_check_results')
            .select('*')
@@ -2593,7 +2658,7 @@ index a7a6412be..8b1a126cd 100644
            .single();
  
          if (updateError || !updateResult) {
-@@ -178,9 +188,9 @@ export async function POST(request: NextRequest) {
+@@ -178,9 +191,9 @@ export async function POST(request: NextRequest) {
          let { data: policy } = await supabase
            .from('app_update_policies')
            .select('*')
@@ -2604,7 +2669,7 @@ index a7a6412be..8b1a126cd 100644
            .single();
  
          // If no policy exists, check for prior deployment to get config
-@@ -300,7 +310,6 @@ export async function POST(request: NextRequest) {
+@@ -300,7 +313,6 @@ export async function POST(request: NextRequest) {
          const { data: latestUpload } = await supabase
            .from('upload_history')
            .select('intune_app_id')
@@ -2612,12 +2677,20 @@ index a7a6412be..8b1a126cd 100644
            .eq('intune_tenant_id', req.tenant_id)
            .eq('winget_id', req.winget_id)
            .order('deployed_at', { ascending: false })
+@@ -469,6 +481,7 @@ export async function POST(request: NextRequest) {
+           winget_id: req.winget_id,
+           tenant_id: req.tenant_id,
+           success: false,
++          unconfirmed: true,
+           error: error instanceof Error ? error.message : 'Unknown error',
+         });
+       } finally {
 diff --git a/components/hrm/ManualUpdateReview.test.ts b/components/hrm/ManualUpdateReview.test.ts
 new file mode 100644
-index 000000000..7fe9fec75
+index 000000000..669689d49
 --- /dev/null
 +++ b/components/hrm/ManualUpdateReview.test.ts
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,185 @@
 +// @vitest-environment happy-dom
 +import { act, createElement, type ReactNode } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -2764,6 +2837,18 @@ index 000000000..7fe9fec75
 +  expect(fetch.mock.calls).toHaveLength(3);
 +});
 +
++it.each(['sheet','modal'] as const)('keeps exclusions visible but does not count them as included targets in the %s', async layout => {
++  vi.stubGlobal('fetch', async () => Response.json({ rows: [{ ...row, dateReviewRequired: false,
++    groups: ['Lab · Excluded'], structuredGroups: [{ id: 'lab', label: 'Lab', intent: 'excluded', intentLabel: 'Excluded' }] }] }));
++  await render({ layout });
++  expect(document.body.textContent).toContain('Lab');
++  expect(document.body.textContent).toContain('No targets added or removed');
++  expect(document.body.textContent).toContain('Device reach is unknown');
++  expect(document.body.textContent).toContain('1 → 2');
++  expect(summaryChange.mock.lastCall?.[0]?.isUnassigned).toBe(true);
++  expect(ready.mock.lastCall?.[0]).toBeNull();
++});
++
 +it('soft-gates unassigned apps until explicitly confirmed and offers Assign groups', async () => {
 +  const unassignedRow = {
 +    ...row,
@@ -2793,10 +2878,10 @@ index 000000000..7fe9fec75
 +});
 diff --git a/components/hrm/ManualUpdateReview.tsx b/components/hrm/ManualUpdateReview.tsx
 new file mode 100644
-index 000000000..bac6369aa
+index 000000000..9473ad6ff
 --- /dev/null
 +++ b/components/hrm/ManualUpdateReview.tsx
-@@ -0,0 +1,584 @@
+@@ -0,0 +1,597 @@
 +'use client';
 +
 +import { useEffect, useState } from 'react';
@@ -2840,6 +2925,18 @@ index 000000000..bac6369aa
 +    const filter = parts.length > 2 ? parts.slice(2).join(' · ') : null;
 +    return { id: String(index), label, intent, intentLabel, filter };
 +  });
++}
++
++function noAudience(row: Row) {
++  return !(row.structuredGroups ?? fallbackGroups(row.groups)).some(group => group.intent !== 'excluded');
++}
++
++function AudienceChange({ row }: { row: Row }) {
++  return <p className="text-xs text-text-secondary">
++    {row.sourceAppId ? 'Moves the current assignments to the new version. No targets added or removed.'
++      : 'Before: current assignments unknown. After: saved assignments below. Additions and removals unknown.'}
++    {' '}Device reach is unknown. Installation reports are not a target count.
++  </p>;
 +}
 +
 +function intentBadgeClass(intent: ManualReviewGroup['intent']): string {
@@ -2934,22 +3031,22 @@ index 000000000..bac6369aa
 +
 +  useEffect(() => {
 +    const input: ManualReviewInput[] = JSON.parse(key);
-+    if (loading || error || rows.length !== input.length) {
++    if (loading || error || rows.length !== input.length || input.some((item, index) => item.winget_id !== rows[index].wingetId)) {
 +      onReady(null);
 +      onSummaryChange?.(null);
 +      return;
 +    }
 +    const validRows = rows.filter(row => !row.error);
-+    const unassignedCount = validRows.filter(row => row.groups.length === 0).length;
++    const unassignedCount = validRows.filter(noAudience).length;
 +    const single = validRows.length === 1 && input.length === 1 ? validRows[0] : undefined;
-+    const isUnassigned = single ? single.groups.length === 0 : unassignedCount > 0;
++    const isUnassigned = unassignedCount > 0;
 +    const summaryLine = single
-+      ? single.groups.length === 0
++      ? isUnassigned
 +        ? `Uploads ${single.toVersion} to Intune with no assigned groups.`
-+        : `Deploys ${single.toVersion} to ${single.groups.length === 1 ? '1 group' : `${single.groups.length} groups`} in Intune. Computers install at next check-in.`
++        : `Deploys ${single.toVersion} to Intune. Installation depends on assignments and check-in.`
 +      : unassignedCount > 0
 +        ? `${unassignedCount} of ${validRows.length} apps have no assigned groups.`
-+        : `Deploys ${validRows.length} updates to Intune. Computers install at next check-in.`;
++        : `Deploys ${validRows.length} updates to Intune. Installation depends on assignments and check-in.`;
 +    const primaryLabel = single
 +      ? isUnassigned ? 'Upload unassigned version' : 'Send update to Intune'
 +      : 'Start updates';
@@ -2958,7 +3055,7 @@ index 000000000..bac6369aa
 +    const blocked = rows.some(row =>
 +      row.error ||
 +      !row.token ||
-+      (row.groups.length === 0 && !unassignedAllowed[row.wingetId]) ||
++      (noAudience(row) && !unassignedAllowed[row.wingetId]) ||
 +      (row.deadlineReviewRequired
 +        ? (!deadlines[row.wingetId] || (deadlines[row.wingetId].decision === 'reschedule' && !deadlines[row.wingetId].value))
 +        : (row.dateReviewRequired && !choices[row.wingetId]))
@@ -3134,9 +3231,10 @@ index 000000000..bac6369aa
 +            )}
 +          </div>
 +
-+          {groupItems.length === 0 ? (
-+            renderUnassignedSoftGate(row)
-+          ) : (
++          <p className="text-sm font-medium">Version: {row.fromVersion || 'Unknown'} → {row.toVersion}</p>
++          <AudienceChange row={row} />
++          {noAudience(row) && renderUnassignedSoftGate(row)}
++          {groupItems.length > 0 && (
 +            <ul className="flex flex-wrap gap-2">
 +              {groupItems.map(group => {
 +                const term = intentTerm(group.intent);
@@ -3150,7 +3248,7 @@ index 000000000..bac6369aa
 +                      {term ? <Term term={term}>{group.intentLabel}</Term> : group.intentLabel}
 +                    </span>
 +                    {group.filter && (
-+                      <span className="text-[11px] text-text-muted">{group.filter}</span>
++                      <span className="break-all text-[11px] text-text-muted">{group.filter}</span>
 +                    )}
 +                  </li>
 +                );
@@ -3314,7 +3412,7 @@ index 000000000..bac6369aa
 +  }
 +
 +  // Bulk / modal layout
-+  const unassignedRows = rows.filter(row => !row.error && row.groups.length === 0);
++  const unassignedRows = rows.filter(row => !row.error && noAudience(row));
 +
 +  return (
 +    <div className="px-6 py-4 max-h-[50vh] overflow-y-auto space-y-3" aria-label="Effective update settings">
@@ -3341,9 +3439,9 @@ index 000000000..bac6369aa
 +              <p className="text-xs text-text-secondary">
 +                {row.source === 'curated' ? 'Curated' : 'Saved app settings'} · {row.behavior} · Restart: {row.restart}
 +              </p>
-+              {row.groups.length === 0 ? (
-+                renderUnassignedSoftGate(row)
-+              ) : (
++              <AudienceChange row={row} />
++              {noAudience(row) && renderUnassignedSoftGate(row)}
++              {row.groups.length > 0 && (
 +                <p className="text-xs text-text-primary">
 +                  {(row.structuredGroups ?? fallbackGroups(row.groups)).map((g, i) => (
 +                    <span key={g.id}>
@@ -5200,7 +5298,7 @@ index 000000000..0acdddf72
 +  });
 +});
 diff --git a/components/updates/UpdateCard.tsx b/components/updates/UpdateCard.tsx
-index 479225ee5..0b34731ff 100644
+index 479225ee5..ffec75427 100644
 --- a/components/updates/UpdateCard.tsx
 +++ b/components/updates/UpdateCard.tsx
 @@ -10,19 +10,32 @@ import {
@@ -5221,7 +5319,7 @@ index 479225ee5..0b34731ff 100644
 +import { deploymentLink } from '@/lib/hrm/update-selection';
  import { Button } from '@/components/ui/button';
 +import { isCustomAppId } from '@/lib/hrm/new-version';
-+import { useState } from 'react';
++import { useEffect, useRef, useState } from 'react';
 +import { StartPilot, usePilotStart } from '@/components/hrm/PilotRollouts';
 +import { INSTALL_DATES } from '@/components/hrm/AppTimingPanel';
 +import { openPublishingWindow, windowLabel } from '@/components/hrm/UpdateSchedule';
@@ -5277,7 +5375,7 @@ index 479225ee5..0b34731ff 100644
  const updateTypeConfig: Record<string, { label: string; color: string; bgColor: string; borderColor: string; dotColor: string }> = {
    patch: {
      label: 'Patch',
-@@ -86,22 +82,50 @@ export function UpdateCard({
+@@ -86,22 +82,64 @@ export function UpdateCard({
    onPolicyChange,
    onDismiss,
    isUpdating = false,
@@ -5320,8 +5418,22 @@ index 479225ee5..0b34731ff 100644
 +  const waiting = quiet && schedule?.supported && schedule.window?.open === false;
 +  const manualInMenu = !pilot.active && !update.deployment?.active && (!!update.deployment || waiting);
 +  const trackedAppId = update.is_managed !== false ? update.intune_app_id || null : null;
-+  const { data: appDetailsData } = useAppDetails(trackedAppId);
-+  const { data: installStatus } = useInstallStatus(trackedAppId);
++  const row = useRef<HTMLDivElement>(null);
++  const [visible, setVisible] = useState(false);
++  useEffect(() => {
++    if (!row.current || !window.IntersectionObserver) { setVisible(true); return; }
++    const observer = new IntersectionObserver(entries => {
++      if (entries.some(entry => entry.isIntersecting)) {
++        setVisible(true);
++        observer.disconnect();
++      }
++    });
++    observer.observe(row.current);
++    return () => observer.disconnect();
++  }, []);
++  const loadDetails = visible || datesOpen || groupsOpen;
++  const { data: appDetailsData } = useAppDetails(loadDetails ? trackedAppId : null);
++  const { data: installStatus } = useInstallStatus(loadDetails ? trackedAppId : null);
 +  const isUnassigned = Array.isArray(appDetailsData?.app?.assignments) && appDetailsData.app.assignments.length === 0;
 +  const installTotal = installStatus
 +    ? installStatus.installed + installStatus.failed + installStatus.pending + (installStatus.notInstalled ?? 0) + installStatus.notApplicable + installStatus.other
@@ -5331,7 +5443,11 @@ index 479225ee5..0b34731ff 100644
  
    // Calculate how old the detected update is
    const detectedDaysAgo = Math.floor(
-@@ -113,213 +137,320 @@ export function UpdateCard({
+@@ -110,216 +148,324 @@ export function UpdateCard({
+
+   return (
+     <motion.div
++      ref={row}
        variants={shouldReduceMotion ? undefined : fadeUp}
        initial={shouldReduceMotion ? { opacity: 1 } : 'hidden'}
        animate={shouldReduceMotion ? { opacity: 1 } : 'visible'}
@@ -5520,7 +5636,7 @@ index 479225ee5..0b34731ff 100644
 +                )}
 +              </div>
 +            ) : (
-+              <AppGroupsLine intuneAppId={update.intune_app_id} />
++              loadDetails && <AppGroupsLine intuneAppId={update.intune_app_id} />
 +            )
            )}
 -          {policyStatus?.last_auto_update_at && (
@@ -5791,7 +5907,7 @@ index 479225ee5..0b34731ff 100644
          >
            <div className="p-5">
              {/* Top row */}
-@@ -343,7 +474,7 @@ export function UpdateCardSkeleton({ count = 3 }: UpdateCardSkeletonProps) {
+@@ -343,7 +489,7 @@ export function UpdateCardSkeleton({ count = 3 }: UpdateCardSkeletonProps) {
              <div className="h-3 w-28 bg-overlay/[0.04] rounded-md animate-pulse mb-3.5" />
  
              {/* Bottom row */}
@@ -7450,19 +7566,20 @@ index 000000000..3fea9ca51
 +});
 diff --git a/lib/hrm/__tests__/manual-update-review.test.ts b/lib/hrm/__tests__/manual-update-review.test.ts
 new file mode 100644
-index 000000000..081769d49
+index 000000000..6f23c2e67
 --- /dev/null
 +++ b/lib/hrm/__tests__/manual-update-review.test.ts
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,93 @@
 +import {beforeEach,expect,it,vi} from 'vitest';
 +const state=vi.hoisted(()=>({
++  version:'1.0',
 +  assignments:[] as unknown[],
 +  homepage:'https://vendor.example/release-notes' as string|null,
 +  installStatus:[] as Array<{tenant_id:string;intune_app_id:string;user_id:string;display_name:string;installed:number;failed:number;pending:number;notInstalled?:number;notApplicable:number;other:number;topErrors:Array<{code:string;description:string;count:number}>;previous_failed:number;alerted_on:string|null;checked_at:string}>,
 +}));
 +vi.mock('@/lib/auto-update/trigger',()=>({getLatestInstallerInfo:async()=>({ok:true,info:{latestVersion:'2.0',installerUrl:'https://example.test/app.exe',installerSha256:'a'.repeat(64),installerType:'exe'}})}));
 +vi.mock('@/lib/intune/graph-client',()=>({getServicePrincipalToken:async()=>'fixture-token'}));
-+vi.mock('@/lib/hrm/pilot-graph',()=>({pilotGraph:()=>({assignments:async()=>state.assignments})}));
++vi.mock('@/lib/hrm/pilot-graph',()=>({pilotGraph:()=>({app:async()=>({displayVersion:state.version}),assignments:async()=>state.assignments})}));
 +vi.mock('@/lib/intune/assignment-group-names',()=>({resolveAssignmentGroupNames:async()=>({names:{'33333333-3333-4333-8333-333333333333':'Current group'}})}));
 +vi.mock('@/lib/catalog',()=>({getCatalogSource:()=>({getSccmCuratedApp:async()=>state.homepage?{homepage:state.homepage}:null})}));
 +vi.mock('@/lib/hrm/install-status-check',()=>({listInstallStatus:async()=>state.installStatus}));
@@ -7471,6 +7588,7 @@ index 000000000..081769d49
 +const config={displayName:'Example app',publisher:'Example Corp',architecture:'x64',installScope:'machine',psadtConfig:{deployMode:'Silent',restartBehavior:'suppress'},assignments:[{type:'group',groupId:'33333333-3333-4333-8333-333333333333',groupName:'Stale saved label',intent:'required'}]};
 +const db={updateCheckResults:{list:async()=>[{winget_id:'Example.App',intune_app_id:'source-app',current_version:'1.0',latest_version:'2.0'}]},updatePolicies:{getByKey:async()=>({deployment_config:config,original_upload_history_id:'original'})},uploadHistory:{getLatestInTenant:async()=>({intune_app_id:'source-app',version:'1.0',publisher:'Example Corp'})}} as never;
 +beforeEach(()=>{
++  state.version='1.0';
 +  state.homepage='https://vendor.example/release-notes';
 +  state.installStatus=[];
 +  state.assignments=[{id:'assignment',intent:'required',target:{'@odata.type':'#microsoft.graph.groupAssignmentTarget',groupId:'33333333-3333-4333-8333-333333333333'},settings:{installTimeSettings:{useLocalTime:false,deadlineDateTime:'2020-01-01T00:00:00Z'}}}];
@@ -7502,7 +7620,7 @@ index 000000000..081769d49
 + expect(result.row.behavior).toBe('No toolkit windows');
 + expect(result.row.restart).toBe('Suppressed');
 + expect(result.row.structuredGroups).toEqual([
-+  {id:'a1',label:'Current group',intent:'required',intentLabel:'Required',filter:'Include filter'},
++  {id:'a1',label:'Current group',intent:'required',intentLabel:'Required',filter:'Include filter: filter-1'},
 +  {id:'a2',label:'Group 44444444-4444-4444-8444-444444444444',intent:'excluded',intentLabel:'Excluded'},
 + ]);
 + expect(result.row.structuredDates).toEqual([
@@ -7513,6 +7631,11 @@ index 000000000..081769d49
 + });
 + expect(JSON.stringify(result.row)).not.toContain('LAPTOP-SECRET');
 + expect(JSON.stringify(result.row)).not.toContain('secret-user@example.test');
++});
++it('fails closed on a live version change even if the stored deployment has not refreshed',async()=>{
++ const first=await readManualUpdateReview(db,user,input);
++ state.version='1.1';
++ await expect(readManualUpdateReview(db,user,{...input,reviewToken:first.row.token})).rejects.toThrow('version changed');
 +});
 +it('omits invalid or credential-bearing release URLs',async()=>{
 + state.homepage='https://user:pass@vendor.example/notes';
@@ -7763,13 +7886,13 @@ index 000000000..e6954b5b2
 +});
 diff --git a/lib/hrm/__tests__/updates.test.ts b/lib/hrm/__tests__/updates.test.ts
 new file mode 100644
-index 000000000..54f01f017
+index 000000000..f3ae94645
 --- /dev/null
 +++ b/lib/hrm/__tests__/updates.test.ts
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,328 @@
 +const assignmentRead = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 +vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: vi.fn(async () => 'fixture-token') }));
-+vi.mock('@/lib/hrm/pilot-graph', () => ({ pilotGraph: () => ({ assignments: assignmentRead }) }));
++vi.mock('@/lib/hrm/pilot-graph', () => ({ pilotGraph: () => ({ app: async () => ({ displayVersion: '1.0.0' }), assignments: assignmentRead }) }));
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 +import { mkdtempSync, rmSync } from 'node:fs';
 +import { tmpdir } from 'node:os';
@@ -7934,7 +8057,7 @@ index 000000000..54f01f017
 +    mocks.trigger.mockRejectedValue(new Error('GitHub said no'));
 +    const failed = await manual.runSqliteManualUpdates(db, USER, [{ winget_id: 'Vendor.App', tenant_id: USER.tenantId }]);
 +    expect(failed.results[0]).toMatchObject({ success: false, error: 'GitHub said no' });
-+    expect((await db.jobs.getByTenantId(USER.tenantId)).find((j) => j.version === '1.1.0')?.status).toBe('failed');
++    expect(await db.jobs.getById(failed.results[0].packaging_job_id!)).toMatchObject({ version: '1.1.0', status: 'failed' });
 +
 +    mocks.localPackager.value = true;
 +    mocks.trigger.mockClear();
@@ -8034,6 +8157,35 @@ index 000000000..54f01f017
 +    const result = await manual.runSqliteManualUpdates(db, USER, [{ winget_id: 'Vendor.App', tenant_id: USER.tenantId }]);
 +    expect(result).toMatchObject({ triggered: 1, failed: 0 });
 +  });
++});
++
++it('admits one job when manual and scheduled starts race for the same deployment', async () => {
++  vi.stubEnv('DATABASE_MODE', 'sqlite');
++  try {
++    const { db, manual, check } = await load(); await seed(db);
++    await db.updatePolicies.upsert({
++      user_id: USER.userId, tenant_id: USER.tenantId, winget_id: 'Vendor.App', policy_type: 'auto_update',
++      deployment_config: deploymentConfig as never, original_upload_history_id: 'history-Vendor.App', is_enabled: true,
++    });
++    const input = { winget_id: 'Vendor.App', tenant_id: USER.tenantId };
++    const { row } = await (await import('../manual-update-review')).readManualUpdateReview(db, USER, input);
++    await Promise.all([check.runSqliteUpdateCheck(db), manual.updateOne(db, USER, { ...input, reviewToken: row.token }, false)]);
++    expect((await db.jobs.getByTenantId(USER.tenantId)).filter(j => j.version === '1.1.0')).toHaveLength(1);
++    expect(mocks.trigger).toHaveBeenCalledTimes(1);
++  } finally { vi.unstubAllEnvs(); }
++});
++
++it('admits only one simultaneous Update and Update All job after both read the old deployment', async () => {
++  vi.stubEnv('DATABASE_MODE', 'sqlite');
++  try {
++    const { db, manual } = await load(); await seed(db);
++    const input = { winget_id: 'Vendor.App', tenant_id: USER.tenantId };
++    const { row } = await (await import('../manual-update-review')).readManualUpdateReview(db, USER, input);
++    const results = await Promise.all([false,true].map(batch => manual.updateOne(db, USER, { ...input, reviewToken: row.token }, batch)));
++    expect(results.filter(r => r.success)).toHaveLength(1);
++    expect(results.find(r => !r.success)?.error).toContain('already running');
++    expect(mocks.trigger).toHaveBeenCalledTimes(1);
++  } finally { vi.unstubAllEnvs(); }
 +});
 +
 +it.each([true,false])('rejects a same-version installer swap during final resolution (restart: %s)', async startupBeta => {
@@ -8427,10 +8579,10 @@ index 000000000..8672cd10f
 +}
 diff --git a/lib/hrm/manual-update-review.ts b/lib/hrm/manual-update-review.ts
 new file mode 100644
-index 000000000..024acbcda
+index 000000000..3bf153133
 --- /dev/null
 +++ b/lib/hrm/manual-update-review.ts
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,232 @@
 +import { createHash } from 'node:crypto';
 +import type { DatabaseAdapter } from '@/lib/db/types';
 +import type { DeploymentConfig } from '@/types/update-policies';
@@ -8553,12 +8705,16 @@ index 000000000..024acbcda
 +  }
 +  const latest = await db.uploadHistory.getLatestInTenant(user.tenantId, req.winget_id);
 +  const sourceAppId = latest?.intune_app_id || detected.intune_app_id || null;
++  const fromVersion = latest?.version || detected.current_version;
 +  let snapshot: unknown[] = [];
 +  let liveNames: Record<string, string> = {};
 +  if (sourceAppId) {
 +    const token = await getServicePrincipalToken(user.tenantId);
 +    if (!token) throw new Error('Could not read current assignments from Intune. Try reviewing this update again.');
-+    snapshot = assignmentSnapshot(await pilotGraph(token).assignments(sourceAppId));
++    const graph = pilotGraph(token);
++    const [app, assignments] = await Promise.all([graph.app(sourceAppId), graph.assignments(sourceAppId)]);
++    if (app.displayVersion && app.displayVersion !== fromVersion) throw new Error('The current version changed in Intune. Refresh App updates before reviewing again.');
++    snapshot = assignmentSnapshot(assignments);
 +    const targets: IntuneAppAssignment[] = snapshot.map(value => {
 +      const row = asObject(value), target = asObject(row.target);
 +      return { id: String(row.id), intent: row.intent as IntuneAppAssignment['intent'], target: { '@odata.type': String(target['@odata.type']), ...(typeof target.groupId === 'string' ? { groupId: target.groupId } : {}) }, settings: null };
@@ -8569,23 +8725,23 @@ index 000000000..024acbcda
 +  const structuredGroups: ManualReviewGroup[] = sourceAppId ? snapshot.map((value, index) => {
 +    const row = asObject(value), target = asObject(row.target), id = String(target.groupId || '');
 +    const excluded = String(target['@odata.type']).includes('exclusionGroup');
-+    const label = id ? names.get(id.toLowerCase()) || `Group ${id}` : String(target['@odata.type']).includes('allDevices') ? 'All devices' : 'All users';
++    const type = String(target['@odata.type']);
++    const label = type.includes('allDevices') ? 'All devices' : type.includes('allLicensedUsers') ? 'All users' : id ? names.get(id.toLowerCase()) || `Group ${id}` : 'Unknown group';
 +    const hasFilter = typeof target.deviceAndAppManagementAssignmentFilterId === 'string' && target.deviceAndAppManagementAssignmentFilterType !== 'none';
-+    const filter = hasFilter ? `${target.deviceAndAppManagementAssignmentFilterType === 'exclude' ? 'Exclude' : 'Include'} filter` : null;
++    const filter = hasFilter ? `${target.deviceAndAppManagementAssignmentFilterType === 'exclude' ? 'Exclude' : 'Include'} filter: ${target.deviceAndAppManagementAssignmentFilterId}` : null;
 +    const { intent, intentLabel } = normalizeGroupIntent(row.intent, excluded);
 +    return { id: String(row.id || id || index), label, intent, intentLabel, ...(filter ? { filter } : {}) };
 +  }) : (config.assignments || []).map((row, index) => {
 +    const excluded = row.type === 'exclusionGroup';
 +    const label = row.groupName || row.groupId || (row.type === 'allDevices' ? 'All devices' : row.type === 'allUsers' ? 'All users' : row.type);
 +    const { intent, intentLabel } = normalizeGroupIntent(row.intent, excluded);
-+    return { id: row.groupId || String(index), label, intent, intentLabel };
++    const filter = row.filterId ? `${row.filterType === 'exclude' ? 'Exclude' : 'Include'} filter: ${row.filterName || row.filterId}` : null;
++    return { id: `${row.groupId || row.type}-${index}`, label, intent, intentLabel, filter };
 +  });
-+  const groups = sourceAppId ? snapshot.map(value => {
-+    const row = asObject(value), target = asObject(row.target), id = String(target.groupId || '');
-+    const label = id ? names.get(id.toLowerCase()) || `Group ${id}` : String(target['@odata.type']).includes('allDevices') ? 'All devices' : 'All users';
-+    const filter = typeof target.deviceAndAppManagementAssignmentFilterId === 'string' && target.deviceAndAppManagementAssignmentFilterType !== 'none' ? ` · ${target.deviceAndAppManagementAssignmentFilterType || 'include'} filter ${target.deviceAndAppManagementAssignmentFilterId}` : '';
-+    return `${label} · ${String(target['@odata.type']).includes('exclusionGroup') ? 'Excluded' : row.intent}${filter}`;
-+  }) : (config.assignments || []).map(row => `${row.groupName || row.groupId || row.type} · ${row.intent}`);
++  const groups = structuredGroups.map((group, index) => {
++    const originalIntent = sourceAppId ? asObject(snapshot[index]).intent : config.assignments?.[index]?.intent;
++    return `${group.label} · ${group.intent === 'excluded' ? 'Excluded' : originalIntent}${group.filter ? ` · ${group.filter}` : ''}`;
++  });
 +  const structuredDates: ManualReviewDate[] = [];
 +  const dates = snapshot.flatMap((value, index) => {
 +    const timing = asObject(asObject(asObject(value).settings).installTimeSettings);
@@ -8621,11 +8777,11 @@ index 000000000..024acbcda
 +    }
 +  }
 +  const affected = deadlineAssignments(snapshot);
-+  const token = hash([user.tenantId, user.userId, req.winget_id.toLowerCase(), baseConfigHash, installerFingerprint, sourceAppId, snapshot, affected.map(row => row.id)]);
++  const token = hash([user.tenantId, user.userId, req.winget_id.toLowerCase(), baseConfigHash, installerFingerprint, sourceAppId, fromVersion, snapshot, needsDateReview(snapshot), affected.map(row => row.id)]);
 +  const row: ManualReviewRow = {
 +    wingetId: req.winget_id,
 +    displayName: config.displayName || detected.display_name,
-+    fromVersion: latest?.version || detected.current_version,
++    fromVersion,
 +    toVersion: info.latestVersion,
 +    source,
 +    sourceAppId,
@@ -8661,10 +8817,10 @@ index 000000000..024acbcda
 +export const manualReviewConfigHash = hash;
 diff --git a/lib/hrm/manual-update.ts b/lib/hrm/manual-update.ts
 new file mode 100644
-index 000000000..faebe38ae
+index 000000000..84ba0c498
 --- /dev/null
 +++ b/lib/hrm/manual-update.ts
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,186 @@
 +/**
 + * HRM patch: Update and Update All on a SQLite server.
 + *
@@ -8729,7 +8885,7 @@ index 000000000..faebe38ae
 +  user: { userId: string; tenantId: string; userEmail?: string | null },
 +  req: import('./manual-update-review').ManualReviewInput,
 +  batch: boolean,
-+  pilot?: { id: string; groupId: string; sourceAppId: string; sourceVersion: string; installerFingerprint: string; startupBeta?: boolean },
++  pilot?: { id: string; groupId: string; sourceAppId: string; sourceVersion: string; installerFingerprint: string; baseConfigHash?: string; startupBeta?: boolean },
 +): Promise<Result> {
 +  const fail = (error: string, extra: Partial<Result> = {}): Result => ({ winget_id: req.winget_id, tenant_id: req.tenant_id, success: false, error, ...extra });
 +
@@ -8759,7 +8915,8 @@ index 000000000..faebe38ae
 +  const policy = await policyWithConfig(db, user.userId, req.tenant_id, req.winget_id, detected.latest_version);
 +  if (typeof policy === 'string') return fail(policy);
 +  const config = policy.deployment_config as DeploymentConfig;
-+  if (reviewed && (await import('./manual-update-review')).manualReviewConfigHash(config) !== reviewed.baseConfigHash) return fail('Settings changed after review. Review this update again.');
++  const configHash = pilot?.baseConfigHash ?? reviewed?.baseConfigHash;
++  if (configHash && (await import('./manual-update-review')).manualReviewConfigHash(config) !== configHash) return fail('Settings changed after review. Review this update again.');
 +
 +  const resolution = await getLatestInstallerInfo(null as never, req.winget_id, config?.architecture, config?.installScope);
 +  if (!resolution.ok) return fail(resolution.failure.message);
@@ -8774,7 +8931,7 @@ index 000000000..faebe38ae
 +  // The newest deployment holds the Intune app to supersede; the stored check result can be stale.
 +  const latestUpload = await db.uploadHistory.getLatestInTenant(req.tenant_id, req.winget_id);
 +  if (expected && expected.sourceAppId !== (latestUpload?.intune_app_id ?? detected.intune_app_id ?? null)) return fail('The current app changed after review. Review this update again.');
-+  if (pilot && pilot.sourceVersion !== (latestUpload?.version ?? detected.current_version)) return fail('The deployed version changed. Review the pilot again.');
++  if (expected && (pilot?.sourceVersion ?? reviewed?.row.fromVersion) !== (latestUpload?.version || detected.current_version)) return fail('The deployed version changed. Review again.');
 +
 +  // A manual press deploys whatever the policy type is; nothing is written back to the policy type.
 +  // HRM patch 0024: nor by automatic-update failures (three of them switch auto-update off, not the button).
@@ -8811,12 +8968,16 @@ index 000000000..faebe38ae
 +    sqlitePilotRollouts.attach(user.tenantId, pilot.id, triggered.packagingJobId);
 +  }
 +
-+  // Record who pressed Update: the job (and the Teams card, Recent deployments) shows it.
-+  if (user.userEmail) await db.jobs.update(triggered.packagingJobId, { user_email: user.userEmail });
-+
-+  const dispatch = await dispatchUpdateJob(db, triggered.packagingJobId, { batch });
-+  if (!dispatch.dispatched && dispatch.reason !== 'local-packager') {
-+    return fail(dispatch.message, { skipped: dispatch.reason === 'qa-hold' || undefined });
++  // After insertion even a failed dispatch belongs to this job. Don't offer a second start.
++  const packaging_job_id = triggered.packagingJobId;
++  try {
++    if (user.userEmail) await db.jobs.update(packaging_job_id, { user_email: user.userEmail });
++    const dispatch = await dispatchUpdateJob(db, packaging_job_id, { batch });
++    if (!dispatch.dispatched && dispatch.reason !== 'local-packager') {
++      return fail(dispatch.message, { packaging_job_id, skipped: dispatch.reason === 'qa-hold' || undefined });
++    }
++  } catch {
++    return fail('Start unconfirmed. Check Deployments before retrying.', { packaging_job_id, unconfirmed: true });
 +  }
 +  return { winget_id: req.winget_id, tenant_id: req.tenant_id, success: true, packaging_job_id: triggered.packagingJobId };
 +}
@@ -8830,7 +8991,7 @@ index 000000000..faebe38ae
 +  // HRM patch 0024: the same app twice in one request (Update All with two copies) is updated once
 +  const seen = new Set<string>();
 +  for (const req of requests) {
-+    const key = `${req.tenant_id}|${req.winget_id}`;
++    const key = `${req.tenant_id}|${req.winget_id.trim().toLowerCase()}`;
 +    if (seen.has(key)) continue;
 +    seen.add(key);
 +    let result: Result;
@@ -9451,7 +9612,7 @@ index 000000000..a63c2c0f6
 +  };
 +}
 diff --git a/types/update-policies.ts b/types/update-policies.ts
-index d26f91fb1..30011b9f2 100644
+index d26f91fb1..ed8f8f71b 100644
 --- a/types/update-policies.ts
 +++ b/types/update-policies.ts
 @@ -4,6 +4,7 @@
@@ -9508,7 +9669,15 @@ index d26f91fb1..30011b9f2 100644
    }[];
  }
  
-@@ -356,3 +370,25 @@ export function shouldSkipUpdate(
+@@ -220,6 +234,7 @@ export interface TriggerUpdateResponse {
+     tenant_id: string;
+     success: boolean;
+     skipped?: boolean;
++    unconfirmed?: boolean;
+     code?:
+       | 'QA_FAILED_CURRENT_VERSION'
+       | 'QA_NOT_PASSED_CURRENT_VERSION'
+@@ -356,3 +371,25 @@ export function shouldSkipUpdate(
  
    return false;
  }
@@ -10255,7 +10424,7 @@ index e0a9ddf67..63cfa4aa9 100644
 -// To get stats, use the GET handler with ?stats=true query param
 -// or call this function directly from other server-side code
 diff --git a/app/api/updates/trigger/route.test.ts b/app/api/updates/trigger/route.test.ts
-index 5e5ff520f..676790eb4 100644
+index 5e5ff520f..c36750b0c 100644
 --- a/app/api/updates/trigger/route.test.ts
 +++ b/app/api/updates/trigger/route.test.ts
 @@ -79,12 +79,18 @@ function createTriggerSupabaseMocks(
@@ -10277,7 +10446,7 @@ index 5e5ff520f..676790eb4 100644
      chain.single.mockResolvedValue({ data, error: null });
      return chain;
    };
-@@ -171,7 +177,7 @@ describe('POST /api/updates/trigger', () => {
+@@ -171,11 +177,22 @@ describe('POST /api/updates/trigger', () => {
      parseAccessTokenMock.mockResolvedValue({
        userId: 'user-1',
        userEmail: 'user@example.com',
@@ -10286,6 +10455,21 @@ index 5e5ff520f..676790eb4 100644
        userName: 'User',
      });
    });
+
++  it('requires review for every SQLite start before running any part of a batch', async () => {
++    vi.stubEnv('DATABASE_MODE', 'sqlite');
++    try {
++      const response = await POST(new NextRequest('https://example.test/api/updates/trigger', { method: 'POST',
++        body: JSON.stringify({ updates: [{ tenant_id: 'tenant-1', winget_id: 'Example.App', reviewToken: 'review' },
++          { tenant_id: 'tenant-1', winget_id: 'Example.Other' }] }) }));
++      expect(response.status).toBe(409);
++      expect((await response.json()).error).toContain('Review each update');
++    } finally { vi.unstubAllEnvs(); }
++  });
++
+   it('restores original policy fields when installer lookup fails', async () => {
+     const policy: AppUpdatePolicy = {
+       id: 'policy-1',
 diff --git a/lib/update-policies/custom-detection-storage.test.ts b/lib/update-policies/custom-detection-storage.test.ts
 index 4b03fe500..6c6cbf6b3 100644
 --- a/lib/update-policies/custom-detection-storage.test.ts
@@ -10304,18 +10488,27 @@ index 4b03fe500..6c6cbf6b3 100644
      const local = await buildDeploymentConfigFromAdapter(db,args);
 diff --git a/lib/hrm/__tests__/update-selection.test.ts b/lib/hrm/__tests__/update-selection.test.ts
 new file mode 100644
-index 000000000..92972b3a8
+index 000000000..c37008ee2
 --- /dev/null
 +++ b/lib/hrm/__tests__/update-selection.test.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,62 @@
 +import { expect, it } from 'vitest';
 +import type { AvailableUpdate } from '@/types/update-policies';
-+import { deploymentLink, updateSelection } from '../update-selection';
++import { deploymentLink, failedSelection, updateSelection, updateTarget, type BatchItem } from '../update-selection';
 +
 +const app = (winget_id: string, policy_type = 'notify') => ({
 +  winget_id, tenant_id: 'tenant', intune_app_id: 'target', is_managed: true,
 +  current_version: '1', latest_version: '2', policy: { policy_type },
 +} as AvailableUpdate);
++
++it('selects only confirmed unchanged failures across batches, never ambiguous starts', () => {
++  const rows = Array.from({ length: 14 }, (_, i) => ({ ...app(`Example.${i}`), id: String(i) }));
++  const items: BatchItem[] = rows.map((row, i) => ({ target: updateTarget(row), state: i < 8 ? 'started' : 'failed' }));
++  items[8].state = 'skipped'; items[9].state = 'unconfirmed'; items[10].job = 'existing';
++  rows[11].latest_version = '3'; rows[12].intune_app_id = 'replacement';
++  expect([...failedSelection(rows, items)]).toEqual(['13']);
++  expect(failedSelection(rows, [...items, { ...items[13], state: 'unconfirmed' }]).size).toBe(0);
++});
 +
 +it('reviews only managed publisher updates outside active pilots and excluded policies', () => {
 +  const matches = [app('One'), app('Two', 'auto_update'), app('Test.Pilot'), app('Custom.Editor'),
@@ -10363,13 +10556,25 @@ index 000000000..92972b3a8
 +});
 diff --git a/lib/hrm/update-selection.ts b/lib/hrm/update-selection.ts
 new file mode 100644
-index 000000000..74a5b57e3
+index 000000000..9787c3255
 --- /dev/null
 +++ b/lib/hrm/update-selection.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,44 @@
 +import type { AvailableUpdate } from '@/types/update-policies';
 +import { MAX_LINKED_DEPLOYMENTS } from './deployment-status';
 +import { isCustomAppId } from './new-version';
++
++export type BatchItem = { target: string; state: 'started' | 'failed' | 'skipped' | 'unconfirmed'; job?: string };
++
++export function updateTarget(app: AvailableUpdate) {
++  return JSON.stringify([app.tenant_id, app.winget_id, app.intune_app_id, app.current_version, app.latest_version, app.has_prior_deployment]);
++}
++
++export function failedSelection(eligible: AvailableUpdate[], items: BatchItem[]) {
++  const failed = new Set(items.filter(item => item.state === 'failed').map(item => item.target));
++  for (const item of items) if (item.state !== 'failed' || item.job) failed.delete(item.target);
++  return new Set(eligible.filter(app => failed.has(updateTarget(app))).map(app => app.id));
++}
 +
 +export function updateSelection(matches: AvailableUpdate[], pilots: ReadonlySet<string>, selected: ReadonlySet<string> | null = null) {
 +  const eligible: AvailableUpdate[] = [];
@@ -10387,8 +10592,7 @@ index 000000000..74a5b57e3
 +  }
 +  // A background refresh must never add a target or change a version under an open review.
 +  const eligibleForBulkUpdate = selected ? eligible.filter(app => selected.has(app.id)) : eligible;
-+  const key = JSON.stringify(eligibleForBulkUpdate.map(app => [app.tenant_id, app.winget_id, app.intune_app_id,
-+    app.current_version, app.latest_version, app.has_prior_deployment]));
++  const key = JSON.stringify(eligibleForBulkUpdate.map(updateTarget));
 +  return { eligible, eligibleForBulkUpdate, excluded, key };
 +}
 +
