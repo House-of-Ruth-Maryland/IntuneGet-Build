@@ -1,8 +1,8 @@
 diff --git a/app/(app)/dashboard/inventory/page.tsx b/app/(app)/dashboard/inventory/page.tsx
-index d4fb43f0f..dc5d4bb51 100644
+index d4fb43f0f..fdcada200 100644
 --- a/app/(app)/dashboard/inventory/page.tsx
 +++ b/app/(app)/dashboard/inventory/page.tsx
-@@ -1,371 +1,189 @@
+@@ -1,371 +1,197 @@
  'use client';
  
 -import { useState, useMemo, useDeferredValue, useCallback, useEffect } from 'react';
@@ -38,6 +38,7 @@ index d4fb43f0f..dc5d4bb51 100644
  import { usePagination } from '@/hooks/use-pagination';
 +import { INVENTORY_PATH, linkedAppId } from '@/lib/hrm/inventory-link';
 +import { inventoryAttention, inventoryFilters, issueKeys, type InventoryIssue } from '@/lib/hrm/inventory-attention';
++import { SavedViews } from '@/components/hrm/SavedViews';
  
  type SortBy = 'name' | 'publisher' | 'created' | 'modified';
 -type SortOrder = 'asc' | 'desc';
@@ -330,6 +331,13 @@ index d4fb43f0f..dc5d4bb51 100644
 +            {inventoryFilters[key]} {(missing.includes(key) || unavailable.includes(key)) && !issues[key].size ? '—' : `(${issues[key].size})`}
 +          </option>)}
 +        </select>}
++        <SavedViews page="Apps" query={query} apply={saved => {
++          setSearch(saved.get('q') ?? ''); setPublisher(saved.get('publisher'));
++          setAttention(ownTenant ? issueKeys.find(key => key === saved.get('attention')) : undefined);
++          const sort = saved.get('sort');
++          setSortBy(sort === 'publisher' || sort === 'created' || sort === 'modified' ? sort : 'name');
++          setOrder(saved.get('order') === 'desc' ? 'desc' : 'asc');
++        }} />
 +        {(attention || search || publisher) && <button className="text-sm text-accent-cyan hover:underline" onClick={clear}>Clear filters</button>}
 +      </InventoryFilters>
 +      {error ? <p role="alert">Could not load the full inventory. <button className="underline" onClick={() => void refetch()}>Try again</button></p>
@@ -568,16 +576,16 @@ index 000000000..06a5e72c5
 +}
 diff --git a/app/api/hrm/app-insights/route.test.ts b/app/api/hrm/app-insights/route.test.ts
 new file mode 100644
-index 000000000..eda0662c3
+index 000000000..641b9c172
 --- /dev/null
 +++ b/app/api/hrm/app-insights/route.test.ts
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,65 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest';
 +import { NextRequest } from 'next/server';
 +const mocks = vi.hoisted(() => ({ auth: vi.fn(), sqlite: true, family: vi.fn(), snapshot: vi.fn(), activity: vi.fn(), alerts: vi.fn(), review: vi.fn(), check: vi.fn(), latestAttempt:vi.fn() }));
 +vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: mocks.auth }));
 +vi.mock('@/lib/db', () => ({ isSqliteMode: () => mocks.sqlite }));
-+vi.mock('@/lib/db/sqlite', () => ({ sqliteAppInsights: { family: mocks.family, snapshot: mocks.snapshot, activity: mocks.activity, alerts: mocks.alerts, review: mocks.review, latestAttempt:mocks.latestAttempt } }));
++vi.mock('@/lib/db/sqlite', () => ({ sqliteAppInsights: { tracked: (tenant: string) => tenant === 'signed-in-tenant' ? [{ appId: 'App-A', wingetId: 'Example.App' }] : [], family: mocks.family, snapshot: mocks.snapshot, activity: mocks.activity, alerts: mocks.alerts, review: mocks.review, latestAttempt:mocks.latestAttempt } }));
 +vi.mock('@/lib/hrm/app-insights-check', () => ({ checkAppInsights: mocks.check }));
 +import { GET, POST } from './route';
 +const A = '11111111-1111-4111-8111-111111111111';
@@ -591,6 +599,10 @@ index 000000000..eda0662c3
 +  mocks.check.mockResolvedValue({ checked: 1, errors: 0 });
 +});
 +describe('app insight authentication and tenant scope', () => {
++  it('indexes package names for the signed-in tenant by exact copy', async () => {
++    const response = await GET(request(undefined, '?tenantId=foreign'));
++    expect((await response.json()).packages).toEqual({ 'app-a': 'Example.App' });
++  });
 +  it.each(['owner','colleague'])('binds latest attempt evidence to the token tenant and exact app for %s',async userId=>{
 +    mocks.auth.mockResolvedValue({tenantId:'signed-in-tenant',userId});
 +    await GET(request(undefined,`?appId=${A}&tenantId=foreign`));
@@ -635,10 +647,10 @@ index 000000000..eda0662c3
 +});
 diff --git a/app/api/hrm/app-insights/route.ts b/app/api/hrm/app-insights/route.ts
 new file mode 100644
-index 000000000..fee006324
+index 000000000..a164f8b26
 --- /dev/null
 +++ b/app/api/hrm/app-insights/route.ts
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,37 @@
 +import { NextRequest, NextResponse } from 'next/server';
 +import { parseAccessToken } from '@/lib/auth-utils';
 +import { isSqliteMode } from '@/lib/db';
@@ -654,7 +666,8 @@ index 000000000..fee006324
 +  if (!isSqliteMode()) return reply({ supported: false, snapshot: null, activity: [], alerts: [] });
 +  try {
 +    const { sqliteAppInsights: store } = await import('@/lib/db/sqlite');
-+    if (!appId) return reply({ supported: true, alerts: store.alerts(user.tenantId) });
++    if (!appId) return reply({ supported: true, alerts: store.alerts(user.tenantId),
++      packages: Object.fromEntries(store.tracked(user.tenantId).filter(app => app.appId).map(app => [app.appId.toLowerCase(), app.wingetId])) });
 +    const family = store.family(user.tenantId, appId);
 +    return reply({ supported: true, appId, family, latestAttempt: family ? store.latestAttempt(user.tenantId, appId, family, user.userId) : null, snapshot: family ? store.snapshot(user.tenantId, appId) : null,
 +      activity: family ? store.activity(user.tenantId, family) : [] });
@@ -2947,7 +2960,7 @@ index 8725407f0..2a6326dcb 100644
    useEffect(() => {
 diff --git a/hooks/useAppInsights.ts b/hooks/useAppInsights.ts
 new file mode 100644
-index 000000000..3ef77b8c6
+index 000000000..073a90705
 --- /dev/null
 +++ b/hooks/useAppInsights.ts
 @@ -0,0 +1,32 @@
@@ -2973,7 +2986,7 @@ index 000000000..3ef77b8c6
 +    if (!result.ok) throw new Error(data.error || 'Could not load app activity. Try again.');
 +    return data;
 +  };
-+  const query = useQuery<AppInsights & { alerts?: AppSnapshot[] }>({
++  const query = useQuery<AppInsights & { alerts?: AppSnapshot[]; packages?: Record<string, string> }>({
 +    queryKey: [...key, appId ?? 'fleet'], queryFn: () => request(), enabled: enabled && isAuthenticated,
 +    staleTime: 30000,
 +  });
@@ -5785,3 +5798,86 @@ index ffcfb0eb8..732a19a2a 100644
      />
    );
  }
+diff --git a/components/hrm/SavedViews.tsx b/components/hrm/SavedViews.tsx
+new file mode 100644
+index 000000000..85b10e8d9
+--- /dev/null
++++ b/components/hrm/SavedViews.tsx
+@@ -0,0 +1,77 @@
++'use client';
++
++import { useRef, useState } from 'react';
++import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
++import { useMspOptional } from '@/hooks/useMspOptional';
++import { Button } from '@/components/ui/button';
++import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
++
++export function useViewScope() {
++  const { user, account } = useMicrosoftAuth();
++  const { isMspUser, selectedTenantId } = useMspOptional();
++  const tenant = account?.tenantId ?? user?.tenantId;
++  return user?.id && tenant ? JSON.stringify([user.id, tenant, isMspUser ? selectedTenantId : null]) : null;
++}
++
++export function recentApps(scope: string | null, opened?: string): string[] {
++  if (!scope) return [];
++  const key = `hrm:recent:${scope}`;
++  try {
++    const ids = JSON.parse(sessionStorage.getItem(key) ?? '[]');
++    const recent = Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
++    if (opened) sessionStorage.setItem(key, JSON.stringify([opened, ...recent.filter(id => id !== opened)].slice(0, 5)));
++    return recent.slice(0, 5);
++  } catch { return []; }
++}
++
++type View = { name: string; query: string };
++
++export function SavedViews({ page, query, apply }: {
++  page: 'Apps' | 'App updates'; query: URLSearchParams; apply: (view: URLSearchParams) => void;
++}) {
++  const scope = useViewScope();
++  const trigger = useRef<HTMLButtonElement>(null);
++  const [active, setActive] = useState<string | null>(null);
++  const [views, setViews] = useState<View[]>([]);
++  const [name, setName] = useState('');
++  const [error, setError] = useState(false);
++  if (!scope) return null;
++  const key = `hrm:views:${page}:${scope}`;
++  function write(next: View[]) {
++    try {
++      localStorage.setItem(key, JSON.stringify(next));
++      setViews(next);
++      setName('');
++      setError(false);
++    } catch { setError(true); }
++  }
++  const duplicate = views.some(view => view.name.toLowerCase() === name.trim().toLowerCase());
++  return <>
++    <Button ref={trigger} size="sm" variant="ghost" onClick={() => {
++      setName(''); setViews([]); setError(false); setActive(key);
++      try {
++        const stored = JSON.parse(localStorage.getItem(key) ?? '[]');
++        if (Array.isArray(stored)) setViews(stored.filter(v => typeof v?.name === 'string' && typeof v.query === 'string'));
++      } catch { setError(true); }
++    }}>Saved views</Button>
++    <Dialog open={active === key} onOpenChange={() => setActive(null)}>
++      <DialogContent className="space-y-4 p-6" onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }}>
++        <DialogTitle>Saved views</DialogTitle>
++        <DialogDescription>Save the current {page} search, filters and sort order in this browser. Selections are never saved.</DialogDescription>
++        <form className="flex gap-2" onSubmit={e => {
++          e.preventDefault();
++          if (name.trim() && !duplicate) write([...views, { name: name.trim(), query: query.toString() }]);
++        }}>
++          <input className="min-w-0 flex-1 rounded-md border border-overlay/10 bg-bg-elevated px-3 text-sm" aria-label="View name" placeholder="View name" maxLength={60} value={name} onChange={e => setName(e.target.value)} />
++          <Button type="submit" disabled={!name.trim() || duplicate}>Save view</Button>
++        </form>
++        {duplicate && <p role="status">Choose a different name.</p>}
++        {error && <p role="alert">Could not access saved views in this browser.</p>}
++        <ul aria-live="polite">{views.map(view => <li key={view.name} className="flex items-center gap-2 border-t border-overlay/10 text-sm">
++          <button className="flex-1 break-words py-3 text-left text-accent-cyan" onClick={() => { apply(new URLSearchParams(view.query)); setActive(null); }}>{view.name}</button>
++          <button className="py-3 text-text-secondary" aria-label={`Remove ${view.name}`} onClick={() => write(views.filter(v => v !== view))}>Remove</button>
++        </li>)}</ul>
++      </DialogContent>
++    </Dialog>
++  </>;
++}
