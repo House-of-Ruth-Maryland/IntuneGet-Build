@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update semver to 7.8.6 in the app and packager, and to 6.3.2 for development
+  tools that require version 6, to address GHSA-rfgr-cjwv-66j6.
 - Search Intune apps from any page by name, publisher, version or known package ID.
   Recent apps stay in the signed-in tab. Save named searches and filters in Apps
   and App updates without saving a bulk selection or approval.
