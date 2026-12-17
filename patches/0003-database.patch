@@ -67,30 +67,69 @@ index 000000000..dc6daeca6
 +});
 diff --git a/lib/db/__tests__/hrm-fleet-queries.test.ts b/lib/db/__tests__/hrm-fleet-queries.test.ts
 new file mode 100644
-index 000000000..1fdae058d
+index 000000000..4de47bba2
 --- /dev/null
 +++ b/lib/db/__tests__/hrm-fleet-queries.test.ts
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,148 @@
 +// HRM security review (November 2026): Home's SQL attention counts and the complete current-deployment read (S6).
 +import { beforeEach, afterEach, it, expect, vi } from 'vitest';
++import { createClient } from '@supabase/supabase-js';
++import { supabaseDb } from '../supabase-adapter';
++vi.mock('@/lib/supabase', () => ({ createServerClient: () => createClient('https://example.invalid', 'fixture') }));
 +vi.stubEnv('DATABASE_PATH', ':memory:');
 +import { sqliteDb, sqliteInstallStatus, closeSqliteDb } from '../sqlite';
 +beforeEach(() => closeSqliteDb());
 +afterEach(() => {
 +  closeSqliteDb();
++  vi.useRealTimers();
++  vi.unstubAllGlobals();
 +  vi.unstubAllEnvs();
 +  vi.stubEnv('DATABASE_PATH', ':memory:');
 +});
-+it('counts only recent failures and old pending work for the selected tenant', async () => {
++it('finds linked jobs beyond the first 50 but not archived, foreign or out-of-scope jobs', async () => {
++  for (let i = 0; i < 55; i++) {
++    const id = `job-${i}`;
++    await sqliteDb.jobs.create({ id, user_id: i === 1 ? 'other' : 'owner', tenant_id: i === 2 ? 'other' : 'tenant',
++      winget_id:'Example.App', display_name:'Example', version:'1', installer_type:'exe',
++      installer_url:'https://example.invalid/setup.exe', status:'deployed' });
++  }
++  await sqliteDb.jobs.update('job-0',{created_at:'2020-01-01T00:00:00Z'});
++  await sqliteDb.jobs.update('job-3',{archived_at:new Date().toISOString()});
++  const ids = ['job-0','job-1','job-2','job-3','missing'];
++  expect((await sqliteDb.jobs.getByTenantId('tenant',50)).map(j=>j.id)).not.toContain('job-0');
++  expect((await sqliteDb.jobs.getVisibleByIds('tenant',ids)).map(j=>j.id).sort()).toEqual(['job-0','job-1']);
++  expect((await sqliteDb.jobs.getVisibleByIds('tenant',ids,'owner')).map(j=>j.id)).toEqual(['job-0']);
++});
++it('scopes hosted linked IDs before reading rows and skips malformed UUIDs', async () => {
++  const id = '11111111-1111-4111-8111-111111111111';
++  const fetch = vi.fn(async (_url:string) => Response.json([{id}]));
++  vi.stubGlobal('fetch',fetch);
++  expect(await supabaseDb.jobs.getVisibleByIds('tenant',['bad',id],'owner')).toEqual([{id}]);
++  const params = new URL(fetch.mock.calls[0][0]).searchParams;
++  expect(params.get('id')).toBe(`in.(${id})`);
++  expect(params.get('tenant_id')).toBe('eq.tenant');
++  expect(params.get('user_id')).toBe('eq.owner');
++  expect(params.get('archived_at')).toBe('is.null');
++});
++it('counts and lists the same visible tenant attention rows before the limit', async () => {
 +  const now = new Date('2026-11-06T12:00:00Z');
-+  for (const [id, status, created, tenant] of [
++  vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(now);
++  for (const [id, status, created, tenant, updated = created] of [
 +    ['fail', 'failed', '2026-11-05T00:00:00Z', 'tenant'],
-+    ['old-fail', 'failed', '2026-10-01T00:00:00Z', 'tenant'],
++    ['qa', 'qa_failed', '2026-10-30 12:00:00', 'tenant'],
++    ['old-fail', 'failed', '2026-10-30T11:59:59.999Z', 'tenant', now.toISOString()],
++    ['future', 'failed', '2026-11-06T12:00:00.001Z', 'tenant'],
 +    ['stuck', 'packaging', '2026-11-06T08:00:00Z', 'tenant'],
++    ['legacy', 'queued', '2026-11-06 09:00:00', 'tenant', '2026-11-06 10:44:59'],
++    ['upload', 'uploading', '2026-11-06T10:00:00Z', 'tenant', '2026-11-06T10:44:59.999Z'],
++    ['progress', 'uploading', '2026-11-04T00:00:00Z', 'tenant', '2026-11-06 10:45:00'],
++    ['hold', 'awaiting_qa', '2026-11-04T00:00:00Z', 'tenant'],
 +    ['new', 'queued', '2026-11-06T11:00:00Z', 'tenant'],
 +    ['legacy-new', 'queued', '2026-11-06 11:00:00', 'tenant'],
 +    ['other', 'failed', '2026-11-05T00:00:00Z', 'other'],
++    ['other-stuck', 'queued', '2026-11-05T00:00:00Z', 'other'],
 +    ['archived', 'failed', '2026-11-05T00:00:00Z', 'tenant'],
++    ['archived-stuck', 'packaging', '2026-11-05T00:00:00Z', 'tenant'],
 +  ]) {
 +    await sqliteDb.jobs.create({
 +      id,
@@ -104,10 +143,43 @@ index 000000000..1fdae058d
 +      status,
 +      created_at: created,
 +    });
-+    await sqliteDb.jobs.update(id, { created_at: created });
++    await sqliteDb.jobs.update(id, { created_at: created, updated_at: updated,
++      archived_at: id.startsWith('archived') ? now.toISOString() : null });
 +  }
-+  await sqliteDb.jobs.update('archived', { archived_at: now.toISOString() });
-+  expect(await sqliteDb.jobs.getAttentionCounts('tenant', now)).toEqual({ failedRecent: 1, stuck: 1 });
++  expect(await sqliteDb.jobs.getAttentionCounts('tenant', now)).toEqual({ failedRecent: 2, stuck: 3 });
++  expect((await sqliteDb.jobs.getByTenantId('tenant', 5, 'failed')).map(j => j.id)).toEqual(['fail', 'qa']);
++  expect((await sqliteDb.jobs.getByTenantId('tenant', 2, 'inactive')).map(j => j.id)).toEqual(['upload', 'legacy']);
++  expect((await sqliteDb.jobs.getByTenantId('tenant', 5, 'inactive')).map(j => j.id)).toEqual(['upload', 'legacy', 'stuck']);
++});
++it('sends the same hosted filters for counts and pages, continuing past a short service page', async () => {
++  vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(new Date('2026-11-06T12:00:00Z'));
++  const requests: URLSearchParams[] = [];
++  vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
++    const params = new URL(input).searchParams;
++    requests.push(params);
++    const total = params.has('updated_at') ? 1 : 2;
++    const offset = Number(params.get('offset'));
++    return new Response(init.method === 'HEAD' ? null : JSON.stringify([{ id: String(offset) }]), {
++      headers: { 'Content-Range': `${offset}-${offset}/${total}` },
++    });
++  });
++  expect(await supabaseDb.jobs.getAttentionCounts('tenant')).toEqual({ failedRecent: 2, stuck: 1 });
++  expect(await supabaseDb.jobs.getByTenantId('tenant', 2, 'failed')).toEqual([{ id: '0' }, { id: '1' }]);
++  expect(await supabaseDb.jobs.getByTenantId('tenant', 2, 'inactive')).toEqual([{ id: '0' }]);
++  expect(requests.slice(2).map(params => [params.get('offset'), params.get('limit')])).toEqual([
++    ['0', '2'], ['1', '1'], ['0', '2'],
++  ]);
++  for (const params of requests) {
++    expect(params.get('tenant_id')).toBe('eq.tenant');
++    expect(params.get('archived_at')).toBe('is.null');
++    if (params.has('updated_at')) {
++      expect(params.get('status')).toBe('in.(queued,packaging,uploading)');
++      expect(params.get('updated_at')).toBe('lt.2026-11-06T10:45:00.000Z');
++    } else {
++      expect(params.get('status')).toBe('in.(failed,qa_failed)');
++      expect(params.getAll('created_at')).toEqual(['gte.2026-10-30T12:00:00.000Z', 'lte.2026-11-06T12:00:00.000Z']);
++    }
++  }
 +});
 +it('keeps older active apps beyond 2000 historical versions and isolates tenants', async () => {
 +  await sqliteDb.uploadHistory.create({
@@ -283,10 +355,10 @@ index 000000000..77a0e3a31
 +});
 diff --git a/lib/db/__tests__/sqlite-version-sync-events.test.ts b/lib/db/__tests__/sqlite-version-sync-events.test.ts
 new file mode 100644
-index 000000000..49d6d17d9
+index 000000000..70e278860
 --- /dev/null
 +++ b/lib/db/__tests__/sqlite-version-sync-events.test.ts
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,52 @@
 +// HRM patch 0057: recent version sync results are kept in SQLite, old ones removed on write.
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -329,8 +401,10 @@ index 000000000..49d6d17d9
 +    for (let i = 0; i < VERSION_SYNC_KEEP + 5; i++) {
 +      await sqliteDb.versionSyncEvents.record({ at: new Date(base - (VERSION_SYNC_KEEP + 5 - i) * 1000).toISOString(), appId: 'Vendor.App', result: 'ok', code: null });
 +    }
++    await sqliteDb.versionSyncEvents.record({ at: new Date(base + 86400000).toISOString(), appId: 'Vendor.Future', result: 'ok', code: null });
 +    const events = await sqliteDb.versionSyncEvents.listRecent();
 +    expect(events).toHaveLength(VERSION_SYNC_KEEP);
++    expect(events.every(event => event.appId === 'Vendor.App')).toBe(true);
 +    expect(events.some((event) => event.appId === 'Vendor.Old')).toBe(false);
 +    const raw = new Database(process.env.DATABASE_PATH!, { readonly: true });
 +    expect((raw.prepare('SELECT COUNT(*) AS n FROM hrm_version_sync_events').get() as { n: number }).n).toBe(VERSION_SYNC_KEEP);
@@ -356,7 +430,7 @@ index 000000000..e889fb294
 +}
 diff --git a/lib/db/hrm-upstream-upgrade.test.ts b/lib/db/hrm-upstream-upgrade.test.ts
 new file mode 100644
-index 000000000..c9c0cfab3
+index 000000000..3536a38e6
 --- /dev/null
 +++ b/lib/db/hrm-upstream-upgrade.test.ts
 @@ -0,0 +1,23 @@
@@ -372,16 +446,16 @@ index 000000000..c9c0cfab3
 +  db.prepare('INSERT INTO packaging_jobs(id,user_id,winget_id,version,display_name,installer_type,installer_url,status,package_config) VALUES(?,?,?,?,?,?,?,?,?)').run('job','fixture-user','Example.App','1.0','Example app','exe','https://example.test/app.exe','deployed',config);
 +  const before=db.prepare('SELECT * FROM app_update_policies').all();
 +  runSqliteMigrations(db);runSqliteMigrations(db);
-+  expect(db.pragma('user_version',{simple:true})).toBe(28);expect(db.prepare('SELECT * FROM app_update_policies').all()).toEqual(before);
++  expect(db.pragma('user_version',{simple:true})).toBe(29);expect(db.prepare('SELECT * FROM app_update_policies').all()).toEqual(before);
 +  expect(db.prepare('SELECT package_config,callback_run_id FROM packaging_jobs WHERE id=?').get('job')).toEqual({package_config:config,callback_run_id:null});
 +  expect((db.pragma('table_info(hrm_installation_policies)') as {name:string}[]).some(row=>row.name==='restart_pilot_target')).toBe(true);
 + }finally{db.close()}
 +});
 +it('handles an existing plain upstream v0.8.6 version9 database without skipping HRM webhooks',()=>{
-+ const db=new Database(':memory:');try{seed(db,8);db.exec('ALTER TABLE packaging_jobs ADD COLUMN callback_run_id TEXT');db.pragma('user_version=9');runSqliteMigrations(db);expect(db.prepare("SELECT name FROM sqlite_master WHERE name='webhook_configurations'").get()).toBeTruthy();expect(db.pragma('user_version',{simple:true})).toBe(28)}finally{db.close()}
++ const db=new Database(':memory:');try{seed(db,8);db.exec('ALTER TABLE packaging_jobs ADD COLUMN callback_run_id TEXT');db.pragma('user_version=9');runSqliteMigrations(db);expect(db.prepare("SELECT name FROM sqlite_master WHERE name='webhook_configurations'").get()).toBeTruthy();expect(db.pragma('user_version',{simple:true})).toBe(29)}finally{db.close()}
 +});
 +it('creates the complete combined schema on a fresh installation',()=>{
-+ const db=new Database(':memory:');try{runSqliteMigrations(db);expect(db.pragma('user_version',{simple:true})).toBe(28);expect(db.prepare('SELECT callback_run_id FROM packaging_jobs').all()).toEqual([]);expect(db.prepare('SELECT restart_pilot_target FROM hrm_installation_policies').all()).toEqual([])}finally{db.close()}
++ const db=new Database(':memory:');try{runSqliteMigrations(db);expect(db.pragma('user_version',{simple:true})).toBe(29);expect(db.prepare('SELECT callback_run_id FROM packaging_jobs').all()).toEqual([]);expect(db.prepare('SELECT restart_pilot_target FROM hrm_installation_policies').all()).toEqual([])}finally{db.close()}
 +});
 diff --git a/lib/db/sqlite-auto-update.test.ts b/lib/db/sqlite-auto-update.test.ts
 index 40dd1b163..2a1550f67 100644
@@ -476,10 +550,10 @@ index cd20601e3..704e4b3dc 100644
      );
      db.close();
 diff --git a/lib/db/sqlite-migrations.ts b/lib/db/sqlite-migrations.ts
-index f598a05d4..2ce7d48af 100644
+index f598a05d4..59cfeb2e8 100644
 --- a/lib/db/sqlite-migrations.ts
 +++ b/lib/db/sqlite-migrations.ts
-@@ -308,7 +308,258 @@ export const MIGRATIONS: SqliteMigration[] = [
+@@ -308,9 +308,278 @@ export const MIGRATIONS: SqliteMigration[] = [
    },
    {
      version: 9,
@@ -738,8 +812,28 @@ index f598a05d4..2ce7d48af 100644
 +    name: 'authenticated callback run ownership (upstream v0.8.6)',
      up: db => addColumnIfMissing(db, 'packaging_jobs', 'callback_run_id', 'TEXT'),
    },
++  {
++    version: 29,
++    name: 'aggregate install observations and version-specific update age',
++    up: db => {
++      // Legacy detected_at could belong to a different release. Neither that date
++      // nor the mutable current install counts are evidence of historical checks.
++      addColumnIfMissing(db, 'update_check_results', 'version_seen_at', 'TEXT');
++      db.exec(`CREATE TABLE IF NOT EXISTS hrm_install_history (
++        tenant_id TEXT NOT NULL, app_id TEXT NOT NULL COLLATE NOCASE, user_id TEXT NOT NULL,
++        checked_at TEXT NOT NULL, day TEXT NOT NULL, display_name TEXT NOT NULL,
++        installed INTEGER NOT NULL, failed INTEGER NOT NULL, pending INTEGER NOT NULL,
++        not_installed INTEGER NOT NULL, not_applicable INTEGER NOT NULL, other INTEGER NOT NULL,
++        PRIMARY KEY (tenant_id, app_id, checked_at)
++      );
++      CREATE INDEX IF NOT EXISTS hrm_history_days ON hrm_install_history(tenant_id, day, app_id, checked_at DESC);
++      CREATE INDEX IF NOT EXISTS hrm_history_expiry ON hrm_install_history(day);`);
++    },
++  },
  ];
-@@ -325,6 +576,16 @@ export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {
+
+ export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {
+@@ -325,6 +594,16 @@ export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {
   */
  export function runSqliteMigrations(db: BetterSqlite3.Database): void {
    const currentVersion = getSqliteSchemaVersion(db);
@@ -757,13 +851,14 @@ index f598a05d4..2ce7d48af 100644
      (a, b) => a.version - b.version
    );
 diff --git a/lib/db/sqlite.ts b/lib/db/sqlite.ts
-index 5f548532d..22a27579d 100644
+index 5f548532d..a118736a2 100644
 --- a/lib/db/sqlite.ts
 +++ b/lib/db/sqlite.ts
-@@ -1,10 +1,29 @@
+@@ -1,10 +1,31 @@
 +import { newestTenantRows } from './tenant-updates';
 +import { orphanDeploymentEvidence } from './discovery-evidence';
-+import type { DiscoveryJobEvidence } from './types';
++import { REPORT_JOB_FIELDS, type DiscoveryJobEvidence, type ReportJob } from './types';
++import { attentionCriteria, type DeploymentAttention } from '@/lib/hrm/deployment-status';
 +import { createStartupReportStore } from '@/lib/hrm/startup-report-store';
  /**
   * SQLite Database Implementation for Self-Hosted Mode
@@ -782,6 +877,7 @@ index 5f548532d..22a27579d 100644
 +import { createInstallerBlockStore } from '@/lib/hrm/installer-block';
 +import { createPausedAlertStore } from '@/lib/hrm/paused-auto-update';
 +import { createAppInsightsStore } from '@/lib/hrm/app-insights-store';
++import { createInstallHistory } from '@/lib/analytics/install-history';
  import { syncSqliteAutoUpdate } from './sqlite-auto-update';
 +import { planDeployedVersionSync } from '@/lib/hrm/deployed-version-sync';
 +import { VERSION_SYNC_KEEP, VERSION_SYNC_KEEP_MS } from '@/lib/hrm/version-sync-health';
@@ -790,7 +886,7 @@ index 5f548532d..22a27579d 100644
  import type { PackageAssignment, IntuneAppCategorySelection } from '@/types/upload';
  import type { Json } from '@/types/database';
  import type { SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
-@@ -21,6 +40,8 @@ import type {
+@@ -21,6 +42,8 @@ import type {
    AutoUpdateHistoryQuery,
    UpdateCheckResult,
    UpdateCheckQuery,
@@ -799,7 +895,7 @@ index 5f548532d..22a27579d 100644
    CuratedLicenceAttestationRecord,
    CuratedLicenceAttestationInput,
    ClaimedAppInput,
-@@ -32,6 +53,7 @@ import type {
+@@ -32,6 +55,7 @@ import type {
    AutoUpdateHistoryWithPolicy,
    AutoUpdateStatus,
  } from '@/types/update-policies';
@@ -807,7 +903,7 @@ index 5f548532d..22a27579d 100644
  import { runSqliteMigrations } from './sqlite-migrations';
  import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
  
-@@ -197,6 +219,191 @@ export const sqliteManualMappings = {
+@@ -197,6 +221,214 @@ export const sqliteManualMappings = {
    },
  };
  
@@ -921,11 +1017,20 @@ index 5f548532d..22a27579d 100644
 +export const sqliteInstallerBlocks = createInstallerBlockStore(getDb);
 +export const sqlitePausedAlerts = createPausedAlertStore(getDb);
 +export const sqliteAppInsights = createAppInsightsStore(getDb);
++export const sqliteInstallHistory = createInstallHistory(getDb);
 +export const sqliteRollbacks = createRollbackStore(getDb);
 +export const sqliteRetirements = createRetireStore(getDb);
 +export const sqliteRollbackReadiness = createRollbackReadinessStore(getDb);
 +// HRM patch 0042
 +export const sqliteOldCopies = createOldCopyStore(getDb);
++
++/** Unlike a job export, monthly totals need only the start time and outcome. */
++export function sqliteManagementJobs(tenant: string, owner: string | null, start: string, end: string) {
++  return getDb().prepare(`SELECT created_at, status FROM packaging_jobs
++    WHERE tenant_id = ? AND archived_at IS NULL AND (? IS NULL OR user_id = ?)
++    AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)`)
++    .iterate(tenant, owner, owner, start, end) as Iterable<{created_at: string; status: string}>;
++}
 +
 +export const sqliteInstallStatus: InstallStatusStore = {
 +  async lastAttempt(tenant,app) { return (getDb().prepare('SELECT attempted_at FROM hrm_install_attempts WHERE tenant_id=? AND app_id=?').get(tenant,app) as {attempted_at:string}|undefined)?.attempted_at ?? ''; },
@@ -937,16 +1042,19 @@ index 5f548532d..22a27579d 100644
 +    return row ? installStatusRow(row) : null;
 +  },
 +  async save(record) {
-+    getDb()
-+      .prepare(`INSERT INTO hrm_app_install_status (tenant_id, intune_app_id, user_id, display_name, installed, failed, pending, not_applicable, other, top_errors, previous_failed, alerted_on, checked_at, not_installed)
++    const database = getDb();
++    const save = database.prepare(`INSERT INTO hrm_app_install_status (tenant_id, intune_app_id, user_id, display_name, installed, failed, pending, not_applicable, other, top_errors, previous_failed, alerted_on, checked_at, not_installed)
 +        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 +        ON CONFLICT (tenant_id, intune_app_id) DO UPDATE SET user_id = excluded.user_id, display_name = excluded.display_name,
 +          installed = excluded.installed, failed = excluded.failed, pending = excluded.pending, not_applicable = excluded.not_applicable,
 +          other = excluded.other, not_installed = excluded.not_installed, top_errors = excluded.top_errors, previous_failed = excluded.previous_failed,
-+          alerted_on = excluded.alerted_on, checked_at = excluded.checked_at`)
-+      .run(record.tenant_id, record.intune_app_id, record.user_id, record.display_name, record.installed, record.failed, record.pending,
++          alerted_on = excluded.alerted_on, checked_at = excluded.checked_at`);
++    database.transaction(() => {
++      save.run(record.tenant_id, record.intune_app_id, record.user_id, record.display_name, record.installed, record.failed, record.pending,
 +        record.notApplicable, record.other, JSON.stringify(record.topErrors), record.previous_failed, record.alerted_on, record.checked_at, record.notInstalled ?? 0);
-+    sqliteAppInsights.install(record.tenant_id, record.intune_app_id, record.checked_at, record);
++      sqliteInstallHistory.record(record);
++      sqliteAppInsights.install(record.tenant_id, record.intune_app_id, record.checked_at, record);
++    })();
 +  },
 +  async markAlerted(records, day) {
 +    const database = getDb();
@@ -960,6 +1068,7 @@ index 5f548532d..22a27579d 100644
 +  },
 +  async removeMissing(keep) {
 +    const database = getDb();
++    sqliteInstallHistory.prune();
 +    const wanted = new Set(keep.map((k) => `${k.tenantId}|${k.intuneAppId}`));
 +    const rows = database.prepare('SELECT tenant_id, intune_app_id FROM hrm_app_install_status').all() as Array<{ tenant_id: string; intune_app_id: string }>;
 +    const remove = database.prepare('DELETE FROM hrm_app_install_status WHERE tenant_id = ? AND intune_app_id = ?');
@@ -996,10 +1105,35 @@ index 5f548532d..22a27579d 100644
 +  },
 +};
 +
++function attentionWhere(tenantId: string, attention: DeploymentAttention, now: Date) {
++  const criteria = attentionCriteria(attention, now);
++  const where = `tenant_id = ? AND archived_at IS NULL AND status IN (${criteria.statuses.map(() => '?').join(',')})`;
++  const params = [tenantId, ...criteria.statuses];
++  // julianday normalizes SQLite UTC timestamps and ISO timestamps before comparison.
++  return criteria.column === 'created_at'
++    ? { where: `${where} AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)`, params: [...params, criteria.since, criteria.through] }
++    : { where: `${where} AND julianday(updated_at) < julianday(?)`, params: [...params, criteria.before] };
++}
++
  /** SQLite implementation of the database adapter. */
  export const sqliteDb: DatabaseAdapter = {
    customAppDefinitions: {
-@@ -251,13 +458,13 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -247,17 +479,28 @@ export const sqliteDb: DatabaseAdapter = {
+       return row ? parseJobRow(row) : null;
+     },
+
++    async getVisibleByIds(tenantId, ids, userId) {
++      if (!ids.length) return [];
++      const stmt = getDb().prepare(`
++        SELECT * FROM packaging_jobs WHERE tenant_id = ? AND archived_at IS NULL
++          AND id IN (${ids.map(() => '?').join(',')})
++          ${userId === undefined ? '' : 'AND user_id = ?'}
++      `);
++      const rows = stmt.all(tenantId, ...ids, ...(userId === undefined ? [] : [userId])) as Record<string, unknown>[];
++      return rows.map(parseJobRow);
++    },
++
+     /**
       * Get jobs by user ID
       * Auto-excludes terminal-state jobs older than 7 days
       */
@@ -1016,35 +1150,65 @@ index 5f548532d..22a27579d 100644
            AND status = 'deployed' AND archived_at IS NULL${appFilter}
          ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT 1
        `).get(...values) as Record<string, unknown> | undefined;
-@@ -278,6 +485,14 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -278,6 +521,16 @@ export const sqliteDb: DatabaseAdapter = {
        return rows.map(parseJobRow);
      },
  
 +    // HRM security review (November 2026): Home's attention counts in SQL, not every job in JavaScript.
 +    async getAttentionCounts(tenantId, now = new Date()) {
++      const failed = attentionWhere(tenantId, 'failed', now);
++      const inactive = attentionWhere(tenantId, 'inactive', now);
 +      return getDb().prepare(`SELECT
-+        (SELECT COUNT(*) FROM packaging_jobs WHERE tenant_id=? AND archived_at IS NULL AND status='failed' AND julianday(created_at)>=julianday(?)) AS failedRecent,
-+        (SELECT COUNT(*) FROM packaging_jobs WHERE tenant_id=? AND archived_at IS NULL AND status IN ('queued','packaging','uploading') AND julianday(created_at)<julianday(?)) AS stuck`)
-+        .get(tenantId,new Date(now.getTime()-7*86400000).toISOString(),tenantId,new Date(now.getTime()-2*3600000).toISOString()) as {failedRecent:number;stuck:number};
++        (SELECT COUNT(*) FROM packaging_jobs WHERE ${failed.where}) AS failedRecent,
++        (SELECT COUNT(*) FROM packaging_jobs WHERE ${inactive.where}) AS stuck`)
++        .get(...failed.params, ...inactive.params) as { failedRecent: number; stuck: number };
 +    },
 +
      async getAnalyticsJobs(scope: AnalyticsJobScope): Promise<AnalyticsJob[]> {
        const key = scope.tenantId === undefined ? 'user_id' : 'tenant_id';
        const identity = scope.tenantId ?? scope.userId;
-@@ -291,6 +506,12 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -291,16 +544,35 @@ export const sqliteDb: DatabaseAdapter = {
        return rows;
      },
  
+-    async getByTenantId(tenantId: string, limit: number = 50): Promise<PackagingJob[]> {
++    async getReportJobs(scope, start, end) {
++      const key = scope.tenantId === undefined ? 'user_id' : 'tenant_id';
++      // julianday normalizes both legacy UTC CURRENT_TIMESTAMP and ISO values.
++      const rows = getDb().prepare(`
++        SELECT ${REPORT_JOB_FIELDS.join(', ')} FROM packaging_jobs
++        WHERE ${key} = ? AND archived_at IS NULL
++          AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)
++        ORDER BY julianday(created_at) DESC, id DESC LIMIT 100001
++      `).all(scope.tenantId ?? scope.userId, start, end) as ReportJob[];
++      if (rows.length > 100000) throw new Error('Report read limit exceeded');
++      return rows;
++    },
++
 +    async getDiscoveryJobs(tenantId: string): Promise<DiscoveryJobEvidence[]> {
 +      const jobs = (getDb().prepare("SELECT * FROM packaging_jobs WHERE tenant_id = ? ORDER BY created_at DESC, id DESC").all(tenantId) as Record<string, unknown>[]).map(parseJobRow);
 +      const history = getDb().prepare("SELECT * FROM upload_history WHERE intune_tenant_id = ? ORDER BY deployed_at DESC, id DESC").all(tenantId) as UploadHistoryRecord[];
 +      return [...jobs, ...orphanDeploymentEvidence(history, jobs)];
 +    },
 +
-     async getByTenantId(tenantId: string, limit: number = 50): Promise<PackagingJob[]> {
++    async getByTenantId(tenantId, limit = 50, attention): Promise<PackagingJob[]> {
        const database = getDb();
-       // Every user's jobs in this tenant, most recent first, no age cutoff.
-@@ -647,6 +868,34 @@ export const sqliteDb: DatabaseAdapter = {
+-      // Every user's jobs in this tenant, most recent first, no age cutoff.
++      const filter = attention ? attentionWhere(tenantId, attention, new Date()) : null;
+       const stmt = database.prepare(`
+         SELECT * FROM packaging_jobs
+-        WHERE tenant_id = ? AND archived_at IS NULL
+-        ORDER BY created_at DESC
++        WHERE ${filter?.where ?? 'tenant_id = ? AND archived_at IS NULL'}
++        ORDER BY ${filter ? 'julianday(created_at) DESC, id DESC' : 'created_at DESC'}
+         LIMIT ?
+       `);
+-      const rows = stmt.all(tenantId, limit) as Record<string, unknown>[];
++      const rows = stmt.all(...(filter?.params ?? [tenantId]), limit) as Record<string, unknown>[];
+       return rows.map(parseJobRow);
+     },
+
+@@ -647,6 +919,34 @@ export const sqliteDb: DatabaseAdapter = {
        return row ?? null;
      },
  
@@ -1079,7 +1243,7 @@ index 5f548532d..22a27579d 100644
      async listAll(limit: number = 1000): Promise<UploadHistoryRecord[]> {
        const database = getDb();
        return database
-@@ -660,18 +909,18 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -660,18 +960,18 @@ export const sqliteDb: DatabaseAdapter = {
        const database = getDb();
        const stmt = tenantId
          ? database.prepare(
@@ -1104,7 +1268,7 @@ index 5f548532d..22a27579d 100644
        return row ? parsePolicyRow(row) : null;
      },
  
-@@ -679,9 +928,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -679,9 +979,9 @@ export const sqliteDb: DatabaseAdapter = {
        const database = getDb();
        const row = database
          .prepare(
@@ -1116,7 +1280,7 @@ index 5f548532d..22a27579d 100644
        return row ? parsePolicyRow(row) : null;
      },
  
-@@ -690,7 +939,7 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -690,7 +990,7 @@ export const sqliteDb: DatabaseAdapter = {
        const rows = database
          .prepare('SELECT * FROM app_update_policies ORDER BY updated_at DESC')
          .all() as Record<string, unknown>[];
@@ -1125,7 +1289,7 @@ index 5f548532d..22a27579d 100644
      },
  
      async upsert(
-@@ -743,31 +992,31 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -743,31 +1043,31 @@ export const sqliteDb: DatabaseAdapter = {
        return parsePolicyRow(row);
      },
  
@@ -1165,7 +1329,7 @@ index 5f548532d..22a27579d 100644
        return result.changes > 0;
      },
    },
-@@ -805,6 +1054,11 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -805,6 +1105,11 @@ export const sqliteDb: DatabaseAdapter = {
        return parseHistoryRow(row);
      },
  
@@ -1177,7 +1341,7 @@ index 5f548532d..22a27579d 100644
      async update(id: string, data: Partial<AutoUpdateHistory>): Promise<AutoUpdateHistory | null> {
        const database = getDb();
        const { clause, values } = buildSetClause(data as Record<string, unknown>);
-@@ -827,13 +1081,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -827,17 +1132,17 @@ export const sqliteDb: DatabaseAdapter = {
  
      async list(userId: string, query: AutoUpdateHistoryQuery): Promise<AutoUpdateHistoryWithPolicy[]> {
        const database = getDb();
@@ -1193,7 +1357,15 @@ index 5f548532d..22a27579d 100644
        if (query.wingetId) {
          conditions.push('p.winget_id = ?');
          values.push(query.wingetId);
-@@ -848,10 +1098,12 @@ export const sqliteDb: DatabaseAdapter = {
+       }
++      if (query.search) {
++        conditions.push('(instr(lower(p.winget_id), lower(?)) > 0 OR instr(lower(j.display_name), lower(?)) > 0)');
++        values.push(query.search, query.search);
++      }
+       if (query.status) {
+         conditions.push('h.status = ?');
+         values.push(query.status);
+@@ -848,12 +1153,14 @@ export const sqliteDb: DatabaseAdapter = {
            h.*,
            p.winget_id AS policy_winget_id,
            p.tenant_id AS policy_tenant_id,
@@ -1206,9 +1378,12 @@ index 5f548532d..22a27579d 100644
 -        LEFT JOIN packaging_jobs j ON h.packaging_job_id = j.id
 +        LEFT JOIN packaging_jobs j ON h.packaging_job_id = j.id AND j.tenant_id = p.tenant_id
          WHERE ${conditions.join(' AND ')}
-         ORDER BY h.triggered_at DESC
+-        ORDER BY h.triggered_at DESC
++        ORDER BY h.triggered_at DESC, h.id DESC
          LIMIT ? OFFSET ?
-@@ -874,6 +1126,13 @@ export const sqliteDb: DatabaseAdapter = {
+       `);
+
+@@ -874,6 +1181,13 @@ export const sqliteDb: DatabaseAdapter = {
            tenant_id: row.policy_tenant_id as string,
          },
          display_name: (row.packaging_display_name as string | null) ?? undefined,
@@ -1222,7 +1397,7 @@ index 5f548532d..22a27579d 100644
        }));
      },
  
-@@ -897,12 +1156,8 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -897,12 +1211,8 @@ export const sqliteDb: DatabaseAdapter = {
    updateCheckResults: {
      async list(userId: string, query: UpdateCheckQuery): Promise<UpdateCheckResult[]> {
        const database = getDb();
@@ -1237,7 +1412,7 @@ index 5f548532d..22a27579d 100644
        if (!query.includeDismissed) {
          conditions.push('dismissed_at IS NULL');
        }
-@@ -911,9 +1166,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -911,9 +1221,9 @@ export const sqliteDb: DatabaseAdapter = {
        }
        const rows = database
          .prepare(
@@ -1249,8 +1424,22 @@ index 5f548532d..22a27579d 100644
        return rows.map(parseCheckResultRow);
      },
  
-@@ -941,6 +1196,11 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -933,14 +1243,23 @@ export const sqliteDb: DatabaseAdapter = {
+           `INSERT INTO update_check_results (
+              id, user_id, tenant_id, winget_id, intune_app_id, display_name,
+              current_version, latest_version, is_critical, is_managed, large_icon_type,
+-             large_icon_value, notified_at, dismissed_at, detected_at, updated_at
+-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++             large_icon_value, notified_at, dismissed_at, detected_at, updated_at, version_seen_at
++           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (user_id, tenant_id, winget_id, intune_app_id) DO UPDATE SET
+              display_name = excluded.display_name,
+              current_version = excluded.current_version,
               latest_version = excluded.latest_version,
++             detected_at = CASE WHEN update_check_results.latest_version = excluded.latest_version
++               THEN COALESCE(update_check_results.version_seen_at, excluded.detected_at) ELSE excluded.detected_at END,
++             version_seen_at = CASE WHEN update_check_results.latest_version = excluded.latest_version
++               THEN COALESCE(update_check_results.version_seen_at, excluded.version_seen_at) ELSE excluded.version_seen_at END,
               is_critical = excluded.is_critical,
               is_managed = excluded.is_managed,
 +             notified_at = CASE
@@ -1261,7 +1450,17 @@ index 5f548532d..22a27579d 100644
               updated_at = excluded.updated_at`
          )
          .run(
-@@ -971,7 +1231,7 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -959,7 +1278,8 @@ export const sqliteDb: DatabaseAdapter = {
+           record.notified_at ?? null,
+           record.dismissed_at ?? null,
+           record.detected_at || now,
+-          record.updated_at || now
++          record.updated_at || now,
++          record.detected_at || now
+         );
+
+       const row = database
+@@ -971,7 +1291,7 @@ export const sqliteDb: DatabaseAdapter = {
        return parseCheckResultRow(row);
      },
  
@@ -1270,7 +1469,7 @@ index 5f548532d..22a27579d 100644
        if (ids.length === 0) return 0;
        const database = getDb();
        const placeholders = ids.map(() => '?').join(', ');
-@@ -979,9 +1239,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -979,9 +1299,9 @@ export const sqliteDb: DatabaseAdapter = {
          .prepare(
            `UPDATE update_check_results
             SET dismissed_at = ?, updated_at = ?
@@ -1282,7 +1481,7 @@ index 5f548532d..22a27579d 100644
        return result.changes;
      },
  
-@@ -1010,6 +1270,62 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -1010,6 +1330,63 @@ export const sqliteDb: DatabaseAdapter = {
          .run(userId, tenantId, ...values);
        return result.changes;
      },
@@ -1297,21 +1496,21 @@ index 5f548532d..22a27579d 100644
 +        const plan = planDeployedVersionSync(rows, deployed, new Date().toISOString());
 +        const remove = database.prepare('DELETE FROM update_check_results WHERE id = ?');
 +        for (const id of plan.deleteIds) remove.run(id);
-+        const row = plan.replacement;
++        const row = plan.replacement as (UpdateCheckResult & { version_seen_at?: string | null }) | null;
 +        if (!row) return { removed: plan.deleteIds.length, updated: 0 };
 +        database
 +          .prepare(
 +            `INSERT INTO update_check_results (
 +               id, user_id, tenant_id, winget_id, intune_app_id, display_name,
 +               current_version, latest_version, is_critical, is_managed, large_icon_type,
-+               large_icon_value, notified_at, dismissed_at, detected_at, updated_at
-+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
++               large_icon_value, notified_at, dismissed_at, detected_at, updated_at, version_seen_at
++             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 +          )
 +          .run(
 +            row.id, row.user_id, row.tenant_id, row.winget_id, row.intune_app_id, row.display_name,
 +            row.current_version, row.latest_version, row.is_critical ? 1 : 0, row.is_managed === false ? 0 : 1,
 +            row.large_icon_type ?? null, row.large_icon_value ?? null, row.notified_at ?? null,
-+            row.dismissed_at ?? null, row.detected_at, row.updated_at
++            row.dismissed_at ?? null, row.detected_at, row.updated_at, row.version_seen_at ?? null
 +          );
 +        return { removed: plan.deleteIds.length - 1, updated: 1 };
 +      })();
@@ -1322,7 +1521,8 @@ index 5f548532d..22a27579d 100644
 +  versionSyncEvents: {
 +    async record(event: VersionSyncEvent): Promise<void> {
 +      const database = getDb();
-+      const oldest = new Date(Date.now() - VERSION_SYNC_KEEP_MS).toISOString();
++      const now = new Date();
++      const oldest = new Date(now.getTime() - VERSION_SYNC_KEEP_MS).toISOString();
 +      database.transaction(() => {
 +        database
 +          .prepare('INSERT INTO hrm_version_sync_events (at, app_id, result, code) VALUES (?, ?, ?, ?)')
@@ -1330,22 +1530,22 @@ index 5f548532d..22a27579d 100644
 +        database
 +          .prepare(
 +            `DELETE FROM hrm_version_sync_events WHERE at < ? OR id NOT IN
-+               (SELECT id FROM hrm_version_sync_events ORDER BY at DESC, id DESC LIMIT ?)`
++               (SELECT id FROM hrm_version_sync_events WHERE at <= ? ORDER BY at DESC, id DESC LIMIT ?)`
 +          )
-+          .run(oldest, VERSION_SYNC_KEEP);
++          .run(oldest, now.toISOString(), VERSION_SYNC_KEEP);
 +      })();
 +    },
 +
 +    async listRecent(): Promise<VersionSyncEvent[]> {
 +      const rows = getDb()
-+        .prepare('SELECT at, app_id, result, code FROM hrm_version_sync_events ORDER BY at DESC, id DESC LIMIT ?')
-+        .all(VERSION_SYNC_KEEP) as Array<{ at: string; app_id: string; result: VersionSyncEvent['result']; code: VersionSyncEvent['code'] }>;
++        .prepare('SELECT at, app_id, result, code FROM hrm_version_sync_events WHERE at <= ? ORDER BY at DESC, id DESC LIMIT ?')
++        .all(new Date().toISOString(), VERSION_SYNC_KEEP) as Array<{ at: string; app_id: string; result: VersionSyncEvent['result']; code: VersionSyncEvent['code'] }>;
 +      return rows.map((row) => ({ at: row.at, appId: row.app_id, result: row.result, code: row.code }));
 +    },
    },
  
    curatedLicenceAttestations: {
-@@ -1138,3 +1454,7 @@ export function closeSqliteDb(): void {
+@@ -1138,3 +1515,7 @@ export function closeSqliteDb(): void {
      db = null;
    }
  }
@@ -1354,17 +1554,19 @@ index 5f548532d..22a27579d 100644
 +
 +export const sqliteStartupReports = createStartupReportStore(getDb);
 diff --git a/lib/db/supabase-adapter.ts b/lib/db/supabase-adapter.ts
-index 590493b95..d6d276b1d 100644
+index 590493b95..f9732fe80 100644
 --- a/lib/db/supabase-adapter.ts
 +++ b/lib/db/supabase-adapter.ts
-@@ -1,3 +1,6 @@
+@@ -1,3 +1,8 @@
 +import { newestTenantRows } from './tenant-updates';
 +import { orphanDeploymentEvidence } from './discovery-evidence';
-+import type { DiscoveryJobEvidence } from './types';
++import { REPORT_JOB_FIELDS, type DiscoveryJobEvidence, type ReportJob } from './types';
++import { attentionCriteria } from '@/lib/hrm/deployment-status';
++import { GUID } from '@/lib/hrm/app-insights';
  /**
   * Supabase Database Adapter
   * Wraps the existing Supabase client to conform to the DatabaseAdapter interface
-@@ -19,9 +22,13 @@ import type {
+@@ -19,9 +24,13 @@ import type {
    ClaimedAppRecord,
    CuratedLicenceAttestationInput,
    CuratedLicenceAttestationRecord,
@@ -1378,7 +1580,18 @@ index 590493b95..d6d276b1d 100644
  import type { PostgrestError } from '@supabase/supabase-js';
  import type { SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
  
-@@ -123,6 +130,9 @@ function getUploadHistoryQuery(supabase: ReturnType<typeof createServerClient>):
+@@ -120,9 +129,20 @@ function getUploadHistoryQuery(supabase: ReturnType<typeof createServerClient>):
+   return supabase.from('upload_history') as unknown as UploadHistoryQueryBuilder;
+ }
+
++function attentionQuery(client: ReturnType<typeof createServerClient>, tenantId: string, criteria: ReturnType<typeof attentionCriteria>, head: boolean) {
++  const query = client.from('packaging_jobs').select(head ? 'id' : '*', { count: 'exact', head })
++    .eq('tenant_id', tenantId).is('archived_at', null).in('status', criteria.statuses);
++  return criteria.column === 'created_at'
++    ? query.gte(criteria.column, criteria.since).lte(criteria.column, criteria.through)
++    : query.lt(criteria.column, criteria.before);
++}
++
  /**
   * Supabase implementation of the database adapter
   */
@@ -1388,7 +1601,23 @@ index 590493b95..d6d276b1d 100644
  export const supabaseDb: DatabaseAdapter = {
    customAppDefinitions: {
      async list(userId, tenantId, limit, offset) {
-@@ -195,10 +205,11 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -191,14 +211,27 @@ export const supabaseDb: DatabaseAdapter = {
+       return data;
+     },
+
++    async getVisibleByIds(tenantId, ids, userId) {
++      // One malformed UUID would otherwise fail the whole Postgres query.
++      const valid = ids.filter(id => GUID.test(id));
++      if (!valid.length) return [];
++      let query = createServerClient().from('packaging_jobs').select('*')
++        .eq('tenant_id', tenantId).is('archived_at', null).in('id', valid);
++      if (userId !== undefined) query = query.eq('user_id', userId);
++      const { data, error } = await query;
++      if (error) throw error;
++      return (data ?? []) as unknown as PackagingJob[];
++    },
++
+     /**
       * Get jobs by user ID
       * Auto-excludes terminal-state jobs older than 7 days
       */
@@ -1402,29 +1631,49 @@ index 590493b95..d6d276b1d 100644
        if (intuneAppId !== undefined) query = query.eq('intune_app_id', intuneAppId);
        const { data, error } = await query
          .order('completed_at', { ascending: false, nullsFirst: false })
-@@ -228,6 +239,18 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -228,6 +261,17 @@ export const supabaseDb: DatabaseAdapter = {
        return ((data as unknown as PackagingJob[]) || []).filter((job) => !job.archived_at);
      },
  
-+    async getAttentionCounts(tenantId,now = new Date()) {
-+      const client=createServerClient(); const signal=AbortSignal.timeout(10000);
-+      const [failed,pending]=await Promise.all([
-+        client.from('packaging_jobs').select('id',{count:'exact',head:true}).eq('tenant_id',tenantId).is('archived_at',null)
-+          .eq('status','failed').gte('created_at',new Date(now.getTime()-7*86400000).toISOString()).abortSignal(signal),
-+        client.from('packaging_jobs').select('id',{count:'exact',head:true}).eq('tenant_id',tenantId).is('archived_at',null)
-+          .in('status',['queued','packaging','uploading']).lt('created_at',new Date(now.getTime()-2*3600000).toISOString()).abortSignal(signal),
++    async getAttentionCounts(tenantId, now = new Date()) {
++      const client = createServerClient();
++      const signal = AbortSignal.timeout(10000);
++      const [failed, pending] = await Promise.all([
++        attentionQuery(client, tenantId, attentionCriteria('failed', now), true).abortSignal(signal),
++        attentionQuery(client, tenantId, attentionCriteria('inactive', now), true).abortSignal(signal),
 +      ]);
-+      if(failed.error || pending.error) throw new Error('Attention counts unavailable');
-+      return {failedRecent:failed.count ?? 0,stuck:pending.count ?? 0};
++      if (failed.error || pending.error) throw new Error('Attention counts unavailable');
++      return { failedRecent: failed.count ?? 0, stuck: pending.count ?? 0 };
 +    },
 +
      async getAnalyticsJobs(scope: AnalyticsJobScope): Promise<AnalyticsJob[]> {
        const key = scope.tenantId === undefined ? 'user_id' : 'tenant_id';
        const identity = scope.tenantId ?? scope.userId;
-@@ -251,6 +274,30 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -251,9 +295,70 @@ export const supabaseDb: DatabaseAdapter = {
        });
      },
  
+-    async getByTenantId(tenantId: string, limit: number = 50): Promise<PackagingJob[]> {
++    async getReportJobs(scope, start, end) {
++      const key = scope.tenantId === undefined ? 'user_id' : 'tenant_id';
++      const client = createServerClient();
++      const deadline = AbortSignal.timeout(15000);
++      let archiveSupported = true;
++      return collectAnalyticsJobs(async offset => {
++        const readPage = () => {
++          let query = client.from('packaging_jobs').select(REPORT_JOB_FIELDS.join(','), { count: 'exact' })
++            .eq(key, scope.tenantId ?? scope.userId).gte('created_at', start).lte('created_at', end);
++          if (archiveSupported) query = query.is('archived_at', null);
++          return query.order('created_at', { ascending: false }).order('id', { ascending: false })
++            .range(offset, offset + 999).abortSignal(deadline);
++        };
++        let result = await readPage();
++        if (isMissingArchiveColumn(result.error)) { archiveSupported = false; result = await readPage(); }
++        if (result.error) throw new Error('Report read failed');
++        return { data: (result.data ?? []) as unknown as ReportJob[], count: result.count };
++      });
++    },
++
 +    async getDiscoveryJobs(tenantId: string): Promise<DiscoveryJobEvidence[]> {
 +      const rows: PackagingJob[] = [];
 +      const history: UploadHistoryRecord[] = [];
@@ -1449,10 +1698,30 @@ index 590493b95..d6d276b1d 100644
 +      return [...rows, ...orphanDeploymentEvidence(history, rows)];
 +    },
 +
-     async getByTenantId(tenantId: string, limit: number = 50): Promise<PackagingJob[]> {
++    async getByTenantId(tenantId, limit = 50, attention): Promise<PackagingJob[]> {
        const supabase = createServerClient();
  
-@@ -637,6 +684,46 @@ export const supabaseDb: DatabaseAdapter = {
++      if (attention) {
++        // The hosted page cap can be smaller than the requested limit plus lookahead.
++        const criteria = attentionCriteria(attention, new Date());
++        const signal = AbortSignal.timeout(10000);
++        const rows: PackagingJob[] = [];
++        while (rows.length < limit) {
++          const { data, error, count } = await attentionQuery(supabase, tenantId, criteria, false)
++            .order('created_at', { ascending: false }).order('id', { ascending: false })
++            .range(rows.length, limit - 1).abortSignal(signal);
++          if (error) throw error;
++          if (!data?.length) break;
++          rows.push(...data as unknown as PackagingJob[]);
++          if (count === null || rows.length >= count) break;
++        }
++        return rows;
++      }
++
+       // Every user's jobs in this tenant, most recent first, no age cutoff.
+       const { data, error } = await supabase
+         .from('packaging_jobs')
+@@ -637,6 +742,46 @@ export const supabaseDb: DatabaseAdapter = {
        return data ?? null;
      },
  
@@ -1499,7 +1768,7 @@ index 590493b95..d6d276b1d 100644
      async listAll(limit: number = 1000): Promise<UploadHistoryRecord[]> {
        const supabase = createServerClient();
        const query = getUploadHistoryQuery(supabase);
-@@ -655,25 +742,22 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -655,25 +800,22 @@ export const supabaseDb: DatabaseAdapter = {
    updatePolicies: {
      async list(userId: string, tenantId?: string): Promise<AppUpdatePolicy[]> {
        const supabase = createServerClient();
@@ -1529,7 +1798,7 @@ index 590493b95..d6d276b1d 100644
          .maybeSingle();
        if (isError(error) && error.code !== 'PGRST116') {
          console.error('Error fetching update policy:', error);
-@@ -687,10 +771,9 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -687,10 +829,9 @@ export const supabaseDb: DatabaseAdapter = {
        const { data, error } = await supabase
          .from('app_update_policies')
          .select('*')
@@ -1541,7 +1810,7 @@ index 590493b95..d6d276b1d 100644
        if (isError(error) && error.code !== 'PGRST116') {
          console.error('Error fetching update policy:', error);
          throw error;
-@@ -708,7 +791,7 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -708,7 +849,7 @@ export const supabaseDb: DatabaseAdapter = {
          console.error('Error listing update policies:', error);
          throw error;
        }
@@ -1550,7 +1819,7 @@ index 590493b95..d6d276b1d 100644
      },
  
      async upsert(
-@@ -745,13 +828,13 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -745,13 +886,13 @@ export const supabaseDb: DatabaseAdapter = {
        return data as unknown as AppUpdatePolicy;
      },
  
@@ -1566,7 +1835,7 @@ index 590493b95..d6d276b1d 100644
          .select()
          .maybeSingle();
        if (isError(error) && error.code !== 'PGRST116') {
-@@ -761,13 +844,13 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -761,13 +902,13 @@ export const supabaseDb: DatabaseAdapter = {
        return (updated as unknown as AppUpdatePolicy) ?? null;
      },
  
@@ -1582,7 +1851,7 @@ index 590493b95..d6d276b1d 100644
        if (isError(error)) {
          console.error('Error deleting update policy:', error);
          throw error;
-@@ -822,14 +905,23 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -822,37 +963,46 @@ export const supabaseDb: DatabaseAdapter = {
        return (updated as unknown as AutoUpdateHistory) ?? null;
      },
  
@@ -1598,17 +1867,61 @@ index 590493b95..d6d276b1d 100644
 +
      async list(userId: string, query: Parameters<DatabaseAdapter['autoUpdateHistory']['list']>[1]): Promise<AutoUpdateHistoryWithPolicy[]> {
        const supabase = createServerClient();
- 
-       let policyQuery = supabase
-         .from('app_update_policies')
-         .select('id, winget_id, tenant_id')
+-
+-      let policyQuery = supabase
+-        .from('app_update_policies')
+-        .select('id, winget_id, tenant_id')
 -        .eq('user_id', userId);
 -      if (query.tenantId) policyQuery = policyQuery.eq('tenant_id', query.tenantId);
-+        .eq(query.tenantId ? 'tenant_id' : 'user_id', query.tenantId || userId);
-       if (query.wingetId) policyQuery = policyQuery.eq('winget_id', query.wingetId);
+-      if (query.wingetId) policyQuery = policyQuery.eq('winget_id', query.wingetId);
+-
+-      const { data: policies, error: policyError } = await policyQuery;
+-      if (isError(policyError)) {
+-        console.error('Error fetching update policy ids:', policyError);
+-        throw policyError;
+-      }
+-      const policyIds = (policies ?? []).map((policy) => policy.id);
+-      if (policyIds.length === 0) {
+-        return [];
+-      }
+-
++      // Separate empty embeds allow OR across relationships without filtering the
++      // returned job or policy. The inner policy join scopes every page directly.
++      const matches = query.search
++        ? ', id_match:app_update_policies!policy_id(), name_match:packaging_jobs!packaging_job_id()'
++        : '';
+       let historyQuery = supabase
+         .from('auto_update_history')
+         .select(
+-          `*, policy:app_update_policies!policy_id(winget_id, tenant_id), packaging_job:packaging_jobs!packaging_job_id(display_name)`
++          `*, policy:app_update_policies!policy_id!inner(winget_id, tenant_id), packaging_job:packaging_jobs!packaging_job_id(display_name)${matches}`
+         )
+-        .in('policy_id', policyIds)
+-        .order('triggered_at', { ascending: false })
+-        .range(query.offset, query.offset + query.limit - 1);
++        .eq(query.tenantId ? 'policy.tenant_id' : 'policy.user_id', query.tenantId || userId);
++      if (query.tenantId) historyQuery = historyQuery.eq('packaging_job.tenant_id', query.tenantId);
++      if (query.wingetId) historyQuery = historyQuery.eq('policy.winget_id', query.wingetId);
+       if (query.status) historyQuery = historyQuery.eq('status', query.status);
++      if (query.search) {
++        // PostgreSQL's ***= prefix treats the entire remaining pattern as literal text.
++        const literal = `***=${query.search}`;
++        historyQuery = historyQuery
++          .regexIMatch('id_match.winget_id', literal)
++          .regexIMatch('name_match.display_name', literal)
++          .or('id_match.not.is.null,name_match.not.is.null');
++        if (query.tenantId) historyQuery = historyQuery.eq('name_match.tenant_id', query.tenantId);
++      }
  
-       const { data: policies, error: policyError } = await policyQuery;
-@@ -902,17 +994,15 @@ export const supabaseDb: DatabaseAdapter = {
+-      const { data, error } = await historyQuery;
++      const { data, error } = await historyQuery
++        .order('triggered_at', { ascending: false })
++        .order('id', { ascending: false })
++        .range(query.offset, query.offset + query.limit - 1);
+       if (isError(error)) {
+         console.error('Error listing auto-update history:', error);
+         throw error;
+@@ -902,17 +1052,15 @@ export const supabaseDb: DatabaseAdapter = {
    updateCheckResults: {
      async list(userId: string, query: UpdateCheckQuery): Promise<UpdateCheckResult[]> {
        const supabase = createServerClient();
@@ -1629,7 +1942,7 @@ index 590493b95..d6d276b1d 100644
      },
  
      async upsert(
-@@ -991,13 +1081,13 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -991,13 +1139,13 @@ export const supabaseDb: DatabaseAdapter = {
        return data as unknown as UpdateCheckResult;
      },
  
@@ -1645,7 +1958,7 @@ index 590493b95..d6d276b1d 100644
          .in('id', ids);
        if (isError(error)) {
          console.error('Error dismissing update check results:', error);
-@@ -1037,6 +1127,63 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -1037,6 +1185,63 @@ export const supabaseDb: DatabaseAdapter = {
        }
        return staleIds.length;
      },
@@ -1710,10 +2023,26 @@ index 590493b95..d6d276b1d 100644
  
    curatedLicenceAttestations: {
 diff --git a/lib/db/types.ts b/lib/db/types.ts
-index 1f174cb21..7edcbe9f3 100644
+index 1f174cb21..620c84df3 100644
 --- a/lib/db/types.ts
 +++ b/lib/db/types.ts
-@@ -45,6 +45,26 @@ export interface UpdateCheckResult {
+@@ -4,6 +4,7 @@
+  */
+
+ import type { Json } from '@/types/database';
++import type { DeploymentAttention } from '@/lib/hrm/deployment-status';
+ import type { CustomAppDefinition, SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
+ import type {
+   AppUpdatePolicy,
+@@ -18,6 +19,7 @@ import type {
+ export interface AutoUpdateHistoryQuery {
+   tenantId?: string;
+   wingetId?: string;
++  search?: string;
+   status?: AutoUpdateStatus;
+   limit: number;
+   offset: number;
+@@ -45,6 +47,26 @@ export interface UpdateCheckResult {
    updated_at: string;
  }
  
@@ -1740,7 +2069,7 @@ index 1f174cb21..7edcbe9f3 100644
  export interface UpdateCheckQuery {
    tenantId?: string;
    includeDismissed?: boolean;
-@@ -136,6 +156,8 @@ export type CuratedLicenceAttestationInput = Omit<CuratedLicenceAttestationRecor
+@@ -136,6 +158,8 @@ export type CuratedLicenceAttestationInput = Omit<CuratedLicenceAttestationRecor
  
  export type ClaimedAppStatus = 'pending' | 'deploying' | 'deployed' | 'failed';
  
@@ -1749,9 +2078,24 @@ index 1f174cb21..7edcbe9f3 100644
  /**
   * A discovered app a user claimed for deployment, one per tenant and app
   */
-@@ -214,7 +236,8 @@ export interface DatabaseAdapter {
+@@ -181,6 +205,10 @@ export interface UploadHistoryRecord {
+ export type AnalyticsJob = Pick<PackagingJob, 'id' | 'user_id' | 'user_email' | 'status' | 'completed_at' | 'created_at' | 'winget_id' | 'display_name' | 'intune_app_url'>;
+ export type AnalyticsJobScope = { userId: string; tenantId?: never } | { tenantId: string; userId?: never };
+
++export const REPORT_JOB_FIELDS = ['id', 'user_email', 'winget_id', 'display_name', 'publisher', 'version',
++  'architecture', 'installer_type', 'status', 'intune_app_id', 'error_message', 'created_at', 'completed_at'] as const;
++export type ReportJob = Pick<PackagingJob, typeof REPORT_JOB_FIELDS[number]>;
++
+ export interface JobStats {
+   /** Distinct workers observed through recent job heartbeats, when supported. */
+   activePackagers?: number;
+@@ -213,8 +241,12 @@ export interface DatabaseAdapter {
+      */
      getById(id: string): Promise<PackagingJob | null>;
  
++    /** Visible deployments by exact ID, independent of history pagination. */
++    getVisibleByIds(tenantId: string, ids: string[], userId?: string): Promise<PackagingJob[]>;
++
      /** Most recently completed, unarchived deployment within an exact owner and tenant. */
 -    getLatestDeployed(userId: string, tenantId: string, wingetId: string, intuneAppId?: string): Promise<PackagingJob | null>;
 +    /** Tenant scope is for shared saved-settings reads; persistence retains the author guard. */
@@ -1759,24 +2103,29 @@ index 1f174cb21..7edcbe9f3 100644
  
      /**
       * Get jobs by user ID
-@@ -226,12 +249,16 @@ export interface DatabaseAdapter {
+@@ -224,7 +256,10 @@ export interface DatabaseAdapter {
+     /**
+      * Get jobs for every user in a tenant (tenant-wide deployments view)
       */
-     getByTenantId(tenantId: string, limit?: number): Promise<PackagingJob[]>;
- 
+-    getByTenantId(tenantId: string, limit?: number): Promise<PackagingJob[]>;
++    getByTenantId(tenantId: string, limit?: number, attention?: DeploymentAttention): Promise<PackagingJob[]>;
++
 +    /** Complete tenant deployment evidence, including dismissed jobs and old versions. */
 +    getDiscoveryJobs(tenantId: string): Promise<DiscoveryJobEvidence[]>;
-+
+
      /** Failed and cancelled approval checkpoints include dismissed jobs and every user/version in the tenant. */
      getApprovalFailures(tenantId: string, wingetId: string,
-       cursor?: { createdAt: string; id: string }): Promise<PackagingJob[]>;
+@@ -232,6 +267,9 @@ export interface DatabaseAdapter {
  
      /** Complete summary input, independent of the uploads page limit. */
      getAnalyticsJobs(scope: AnalyticsJobScope): Promise<AnalyticsJob[]>;
++    /** All visible jobs created within the inclusive UTC interval, newest first. */
++    getReportJobs(scope: AnalyticsJobScope, start: string, end: string): Promise<ReportJob[]>;
 +    getAttentionCounts(tenantId: string, now?: Date): Promise<{failedRecent: number; stuck: number}>;
  
      /**
       * Create a new job
-@@ -300,16 +327,24 @@ export interface DatabaseAdapter {
+@@ -300,16 +338,24 @@ export interface DatabaseAdapter {
       */
      getLatest(userId: string, tenantId: string, wingetId: string): Promise<UploadHistoryRecord | null>;
  
@@ -1802,7 +2151,7 @@ index 1f174cb21..7edcbe9f3 100644
       */
      list(userId: string, query: UpdateCheckQuery): Promise<UpdateCheckResult[]>;
  
-@@ -326,9 +361,9 @@ export interface DatabaseAdapter {
+@@ -326,9 +372,9 @@ export interface DatabaseAdapter {
      ): Promise<UpdateCheckResult>;
  
      /**
@@ -1814,7 +2163,7 @@ index 1f174cb21..7edcbe9f3 100644
  
      /**
       * Delete detected updates for a user and tenant that are no longer current.
-@@ -338,21 +373,28 @@ export interface DatabaseAdapter {
+@@ -338,21 +384,28 @@ export interface DatabaseAdapter {
        tenantId: string,
        keep: Array<{ wingetId: string; intuneAppId: string }>
      ): Promise<number>;
@@ -1847,7 +2196,7 @@ index 1f174cb21..7edcbe9f3 100644
       */
      getByKey(userId: string, tenantId: string, wingetId: string): Promise<AppUpdatePolicy | null>;
  
-@@ -370,14 +412,14 @@ export interface DatabaseAdapter {
+@@ -370,14 +423,14 @@ export interface DatabaseAdapter {
      ): Promise<AppUpdatePolicy>;
  
      /**
@@ -1866,7 +2215,7 @@ index 1f174cb21..7edcbe9f3 100644
    };
  
    autoUpdateHistory: {
-@@ -394,6 +436,11 @@ export interface DatabaseAdapter {
+@@ -394,6 +447,11 @@ export interface DatabaseAdapter {
       */
      update(id: string, data: Partial<AutoUpdateHistory>): Promise<AutoUpdateHistory | null>;
  
@@ -1878,7 +2227,7 @@ index 1f174cb21..7edcbe9f3 100644
      /**
       * List a user's history with the policy target and deployed app name,
       * newest first, honoring the optional filters and pagination.
-@@ -446,4 +493,14 @@ export interface DatabaseAdapter {
+@@ -446,4 +504,14 @@ export interface DatabaseAdapter {
        data: Partial<Pick<ClaimedAppRecord, 'status' | 'intune_app_id'>>
      ): Promise<ClaimedAppRecord | null>;
    };
@@ -2048,3 +2397,46 @@ index 000000000..13e0203a0
 +  }
 +  return [...newest.values()].sort((a, b) => (b.updated_at ?? '').localeCompare(a.updated_at ?? '') || (b.id ?? '').localeCompare(a.id ?? ''));
 +}
+diff --git a/lib/db/__tests__/supabase-report-jobs.test.ts b/lib/db/__tests__/supabase-report-jobs.test.ts
+new file mode 100644
+index 000000000..f2049bce5
+--- /dev/null
++++ b/lib/db/__tests__/supabase-report-jobs.test.ts
+@@ -0,0 +1,37 @@
++import { beforeEach, expect, it, vi } from 'vitest';
++import { supabaseDb } from '@/lib/db/supabase-adapter';
++
++const fetchMock = vi.hoisted(() => vi.fn());
++vi.mock('@/lib/supabase', async () => {
++  const { createClient } = await import('@supabase/supabase-js');
++  return { createServerClient: () => createClient('https://database.example.test', 'unit-test-only', {
++    auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: fetchMock },
++  }) };
++});
++
++const start = '2026-12-09T05:00:00.000Z';
++const end = '2026-12-16T02:00:00.000Z';
++const page = (ids: string[], range: string) => Response.json(ids.map(id => ({ id, created_at: start })), {
++  headers: { 'Content-Range': range },
++});
++beforeEach(() => { fetchMock.mockReset(); });
++
++it.each(['user_id', 'tenant_id'])('retains %s and date filters across short hosted pages with tied timestamps', async key => {
++  fetchMock.mockResolvedValueOnce(page(['c', 'b'], '0-1/3')).mockResolvedValueOnce(page(['a'], '2-2/3'));
++  const scope = key === 'user_id' ? { userId: 'caller' } : { tenantId: 'caller' };
++  const rows = await supabaseDb.jobs.getReportJobs(scope, start, end);
++  expect(rows.map(row => row.id)).toEqual(['c', 'b', 'a']);
++  const pages = fetchMock.mock.calls.map(([url]) => new URL(url).searchParams);
++  expect(pages.map(params => params.get('offset'))).toEqual(['0', '2']);
++  for (const params of pages) {
++    expect(params.get(key)).toBe('eq.caller');
++    expect(params.get('archived_at')).toBe('is.null');
++    expect(params.getAll('created_at')).toEqual([`gte.${start}`, `lte.${end}`]);
++    expect(params.get('order')).toBe('created_at.desc,id.desc');
++  }
++});
++
++it('refuses to return a partial report when a page is missing', async () => {
++  fetchMock.mockResolvedValueOnce(page(['b'], '0-0/2')).mockResolvedValueOnce(page([], '*/2'));
++  await expect(supabaseDb.jobs.getReportJobs({ userId: 'caller' }, start, end)).rejects.toThrow('Incomplete statistics page');
++});
