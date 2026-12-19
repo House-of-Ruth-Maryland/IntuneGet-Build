@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Group navigation by task. Intune apps includes copies created outside IntuneGet.
+  Each app has Overview, Assignments, Updates and History, with lifecycle actions
+  under More actions. Group and date editors warn before discarding drafts.
+- Separate refreshing saved results from checking publishers. A manual check on
+  SQLite creates no automatic jobs unless the administrator chooses Check and
+  run updates. Scheduled automation continues independently.
+- Manage the publishing window and default installation policy in Settings. App
+  updates shows their status and provides an immediate pause. Settings → Advanced
+  shows the latest 50 schedule and installation policy changes (SQLite migration 30).
+- Fix locally packaged automatic updates silently ignoring the postponement policy.
+  Explain when a prompt can appear, when the day limit starts and how retries work.
 - Use Node.js 26.15.1 for both Docker stages and the patched app checks to fix
   CVE-2026-143945. The official image moves from Alpine 3.23 to 3.24.
 - Update semver to 7.8.6 in the app and packager, and to 6.3.2 for development

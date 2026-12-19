@@ -16,7 +16,7 @@ index 7987a53b6..5b0d405c9 100644
    );
  }
 diff --git a/app/(app)/dashboard/updates/page.tsx b/app/(app)/dashboard/updates/page.tsx
-index b5d2996a2..a0ddfb566 100644
+index b5d2996a2..a51d237b6 100644
 --- a/app/(app)/dashboard/updates/page.tsx
 +++ b/app/(app)/dashboard/updates/page.tsx
 @@ -1,6 +1,15 @@
@@ -85,7 +85,7 @@ index b5d2996a2..a0ddfb566 100644
  import type { AppUpdatePolicy, AvailableUpdate, TriggerUpdateResponse, UpdatePolicyType, UpdateType } from '@/types/update-policies';
  
  type SortOption = 'name' | 'severity' | 'type' | 'detected';
-+const CHECK_NOTE = 'Checks publishers for the whole tenant and may start enabled automatic updates, even for apps outside your selection.';
++const CHECK_NOTE = 'Check only looks for new versions without starting updates. Check and run updates can also publish eligible apps across the tenant, including unselected apps. Scheduled updates continue either way.';
 +const HIGHLIGHT_MS = 2000;
 +const CARD_PAGE_SIZE = 10;
 +const VIEW_KEY = 'intuneget.updates.view';
@@ -134,14 +134,15 @@ index b5d2996a2..a0ddfb566 100644
      total: number;
      errors: { name: string; error: string }[];
    }>({ phase: 'confirm', completed: 0, failed: 0, total: 0, errors: [] });
-@@ -97,6 +139,17 @@ export default function UpdatesPage() {
+@@ -97,6 +139,18 @@ export default function UpdatesPage() {
      (tenant) => tenant.is_active && tenant.consent_status === 'granted' && Boolean(tenant.tenant_id)
    );
    const mspTenantSelectionRequired = isMspUser && hasGrantedManagedTenants && !selectedTenantId;
 +  // HRM patch 0036: on a SQLite server "critical" only means a major version jump (shown as Major), and every
 +  // app was deployed by IntuneGet, so Critical, Unmanaged and "new app" markers show only in Supabase mode.
 +  // While the mode is unknown (null) they stay hidden.
-+  const supabaseMode = useDatabaseMode() === 'supabase';
++  const databaseMode = useDatabaseMode();
++  const supabaseMode = databaseMode === 'supabase';
 +  const installCapabilities=useInstallationPolicy();
 +  const manualReviewEnabled=!supabaseMode&&installCapabilities.data?.manualReviewSupported===true;
 +  const pilots = usePilots();
@@ -152,7 +153,7 @@ index b5d2996a2..a0ddfb566 100644
  
    // Data hooks
    const {
-@@ -107,24 +160,17 @@ export default function UpdatesPage() {
+@@ -107,24 +161,17 @@ export default function UpdatesPage() {
      isFetching: isFetchingUpdates,
    } = useAvailableUpdates({
      tenantId,
@@ -170,7 +171,8 @@ index b5d2996a2..a0ddfb566 100644
 -    hasMore: hasMoreHistory,
 -  } = useAutoUpdateHistory({ tenantId });
 -
-   const { refreshUpdates, isRefreshing } = useRefreshAvailableUpdates({ tenantId });
+-  const { refreshUpdates, isRefreshing } = useRefreshAvailableUpdates({ tenantId });
++  const { refreshUpdates, isRefreshing, catalogUnavailable, error: checkError } = useRefreshAvailableUpdates({ tenantId });
    const { triggerUpdate } = useTriggerUpdate();
    const { updatePolicy } = useUpdatePolicy();
 -  const { data: policiesData, isLoading: isLoadingPolicies } = useUpdatePolicies(tenantId);
@@ -181,7 +183,7 @@ index b5d2996a2..a0ddfb566 100644
 
    // Filter and sort updates
    const filteredUpdates = useMemo(() => {
-@@ -132,7 +178,7 @@ export default function UpdatesPage() {
+@@ -132,7 +179,7 @@ export default function UpdatesPage() {
 
      // Search filter
      if (search.trim()) {
@@ -190,7 +192,7 @@ index b5d2996a2..a0ddfb566 100644
        result = result.filter(
          (update) =>
            update.display_name.toLowerCase().includes(searchLower) ||
-@@ -150,7 +196,7 @@ export default function UpdatesPage() {
+@@ -150,7 +197,7 @@ export default function UpdatesPage() {
  
      // Sort
      result = [...result].sort((a, b) => {
@@ -199,7 +201,7 @@ index b5d2996a2..a0ddfb566 100644
          case 'name':
            return a.display_name.localeCompare(b.display_name);
          case 'severity': {
-@@ -174,34 +220,45 @@ export default function UpdatesPage() {
+@@ -174,34 +221,45 @@ export default function UpdatesPage() {
      });
  
      return result;
@@ -269,7 +271,7 @@ index b5d2996a2..a0ddfb566 100644
 
    // Update type counts for filter
    const updateTypeCounts = useMemo(() => {
-@@ -215,7 +272,7 @@ export default function UpdatesPage() {
+@@ -215,7 +273,7 @@ export default function UpdatesPage() {
  
    // Oldest critical update age
    const oldestCriticalAge = (() => {
@@ -278,7 +280,7 @@ index b5d2996a2..a0ddfb566 100644
      if (criticals.length === 0) return null;
      const oldest = criticals.reduce((prev, curr) =>
        new Date(prev.detected_at) < new Date(curr.detected_at) ? prev : curr
-@@ -229,21 +286,30 @@ export default function UpdatesPage() {
+@@ -229,21 +287,30 @@ export default function UpdatesPage() {
    })();
  
    // Handlers
@@ -315,7 +317,7 @@ index b5d2996a2..a0ddfb566 100644
        const message = error instanceof Error ? error.message : 'The update could not be triggered.';
        toast.error(message);
      } finally {
-@@ -253,7 +319,7 @@ export default function UpdatesPage() {
+@@ -253,7 +320,7 @@ export default function UpdatesPage() {
          return next;
        });
      }
@@ -324,7 +326,7 @@ index b5d2996a2..a0ddfb566 100644
  
    const handleTriggerUpdate = useCallback(async (update: AvailableUpdate) => {
      // Confirm before updating an app that is new to IntuneGet OR not managed by
-@@ -280,18 +346,20 @@ export default function UpdatesPage() {
+@@ -280,18 +347,20 @@ export default function UpdatesPage() {
    // pending update is for an app IntuneGet did not deploy/claim/map.
    const pendingIsUnmanaged = !!pendingNewAppUpdate && !pendingNewAppUpdate.is_managed;
  
@@ -351,7 +353,7 @@ index b5d2996a2..a0ddfb566 100644
          policy_type: policyType,
        });
        refetchUpdates();
-@@ -304,13 +372,35 @@ export default function UpdatesPage() {
+@@ -304,13 +373,35 @@ export default function UpdatesPage() {
      }
    }, [updatePolicy, refetchUpdates]);
  
@@ -387,7 +389,7 @@ index b5d2996a2..a0ddfb566 100644
      const errors: { name: string; error: string }[] = [];
 
      try {
-@@ -318,59 +408,87 @@ export default function UpdatesPage() {
+@@ -318,59 +409,104 @@ export default function UpdatesPage() {
        const batchSize = 10;
        for (let i = 0; i < eligibleForBulkUpdate.length; i += batchSize) {
          const batch = eligibleForBulkUpdate.slice(i, i + batchSize);
@@ -454,11 +456,28 @@ index b5d2996a2..a0ddfb566 100644
 -    await refetchUpdates();
 -  }, [refreshUpdates, refetchUpdates]);
 +  // A publisher check may start automatic deployments. Never initiate one just by visiting the page.
-+  const handleRefresh = async () => {
++  const [confirmCheck, setConfirmCheck] = useState(false);
++  const handlePublisherCheck = async (runAutomaticUpdates: boolean) => {
++    setConfirmCheck(false);
 +    try {
-+      await refreshUpdates();
-+    } catch (error) {
-+      toast.error(error instanceof Error ? error.message : 'Could not check for app updates.');
++      const result = await refreshUpdates({ runAutomaticUpdates });
++      const messages = [];
++      if (result.catalogUnavailable) messages.push('Catalog unavailable. Saved results may be out of date.');
++      if (result.errors) messages.push(`Check finished with ${result.errors} ${result.errors === 1 ? 'error' : 'errors'}.`);
++      if (!messages.length) messages.push('Publisher check complete.');
++      if (runAutomaticUpdates && result.triggered !== undefined) {
++        messages.push(`Automatic update jobs created: ${result.triggered}.`);
++        if (result.held) messages.push(`Held by the schedule: ${result.held}.`);
++        if (result.skipped) messages.push(`Skipped: ${result.skipped}.`);
++        if (result.triggered || result.errors) messages.push('Review Deployments for results.');
++      }
++      const message = messages.join(' ');
++      if (result.errors || result.catalogUnavailable) toast.error(message);
++      else toast.success(message);
++    } catch {
++      toast.error(runAutomaticUpdates
++        ? 'Check unconfirmed. Updates may have started. Review Deployments before retrying.'
++        : 'Could not confirm the check. Saved results may be out of date.');
 +    }
 +  };
  
@@ -508,28 +527,46 @@ index b5d2996a2..a0ddfb566 100644
  
    const clearAllFilters = () => {
      setSearch('');
-@@ -378,123 +496,156 @@ export default function UpdatesPage() {
+@@ -378,123 +514,174 @@ export default function UpdatesPage() {
      setUpdateTypeFilter(null);
    };
  
++  const busy = isFetchingUpdates || isRefreshing || mspTenantSelectionRequired || updatingIds.size > 0;
 +  const checkButton = (
++    <>
 +        <Button
 +          variant="outline"
-+          onClick={() => {
-+            void handleRefresh();
-+          }}
-+          disabled={isFetchingUpdates || isRefreshing || mspTenantSelectionRequired || updatingIds.size > 0}
-+          aria-describedby="publisher-warning"
++          onClick={() => void refetchUpdates()}
++          disabled={busy}
 +          className="whitespace-nowrap border-overlay/15 text-text-secondary hover:text-text-primary"
 +        >
 +          <RefreshCw
 +            className={cn(
 +              'w-4 h-4 mr-2',
-+              (isFetchingUpdates || isRefreshing) && 'animate-spin'
++              isFetchingUpdates && 'animate-spin'
 +            )}
 +          />
-+          <T>Check for app updates</T>
++          <T>Refresh list</T>
 +        </Button>
++        <Button variant="outline" disabled={busy} aria-describedby="publisher-warning" onClick={() => setConfirmCheck(true)}>
++          {isRefreshing ? 'Checking publishers…' : 'Check for app updates'}
++        </Button>
++        <Dialog open={confirmCheck} onOpenChange={setConfirmCheck}>
++          <DialogContent>
++            <DialogHeader>
++              <DialogTitle>Check publishers now?</DialogTitle>
++              <DialogDescription>{databaseMode === 'sqlite' ? `${CHECK_NOTE} Publishing an app to Intune does not confirm it installed on computers.` : 'Check all apps in this tenant, regardless of your selection.'}</DialogDescription>
++            </DialogHeader>
++            <DialogFooter className="flex-wrap">
++              <Button variant="outline" onClick={() => setConfirmCheck(false)}>Cancel</Button>
++              <Button disabled={!confirmCheck || busy} onClick={() => void handlePublisherCheck(false)}>{supabaseMode ? 'Check publishers' : 'Check only'}</Button>
++              {databaseMode === 'sqlite' && (
++                <Button variant="outline" disabled={!confirmCheck || busy} onClick={() => void handlePublisherCheck(true)}>Check and run updates</Button>
++              )}
++            </DialogFooter>
++          </DialogContent>
++        </Dialog>
++    </>
 +  );
 +
    return (
@@ -720,7 +757,7 @@ index b5d2996a2..a0ddfb566 100644
                            </Button>
                          </DialogFooter>
                        </>
-@@ -504,7 +655,7 @@ export default function UpdatesPage() {
+@@ -504,7 +691,7 @@ export default function UpdatesPage() {
                        <>
                          <DialogHeader>
                            <DialogTitle>
@@ -729,7 +766,7 @@ index b5d2996a2..a0ddfb566 100644
                            </DialogTitle>
                            <DialogDescription>
                              <T>Processing <Var>{bulkProgress.completed + bulkProgress.failed}</Var> of <Var>{bulkProgress.total}</Var> apps</T>
-@@ -520,9 +671,9 @@ export default function UpdatesPage() {
+@@ -520,9 +707,9 @@ export default function UpdatesPage() {
                            <div className="flex items-center justify-center gap-2 text-sm text-text-secondary">
                              <Loader2 className="w-4 h-4 animate-spin text-accent-cyan" />
                              <span>
@@ -741,7 +778,7 @@ index b5d2996a2..a0ddfb566 100644
                                )}
                              </span>
                            </div>
-@@ -534,27 +685,15 @@ export default function UpdatesPage() {
+@@ -534,27 +721,15 @@ export default function UpdatesPage() {
                        <>
                          <DialogHeader>
                            <DialogTitle>
@@ -773,7 +810,7 @@ index b5d2996a2..a0ddfb566 100644
                            {bulkProgress.errors.length > 0 && (
                              <div className="max-h-32 overflow-y-auto space-y-1">
                                {bulkProgress.errors.map((err, i) => (
-@@ -569,20 +708,20 @@ export default function UpdatesPage() {
+@@ -569,20 +744,20 @@ export default function UpdatesPage() {
                          <DialogFooter>
                            <Button
                              variant="ghost"
@@ -800,11 +837,11 @@ index b5d2996a2..a0ddfb566 100644
                                <ArrowRight className="w-4 h-4 ml-1.5" />
                              </Button>
                            )}
-@@ -593,11 +732,52 @@ export default function UpdatesPage() {
+@@ -593,11 +768,52 @@ export default function UpdatesPage() {
                  </Dialog>
                </>
              )}
-+            <p id="publisher-warning" className="w-full text-xs text-text-secondary lg:text-right">{CHECK_NOTE}</p>
++            <p id="publisher-warning" className="w-full text-xs text-text-secondary lg:text-right">{mspTenantSelectionRequired ? 'Select a tenant to check apps.' : 'Refresh list reloads saved results. Publisher checks cover the whole tenant.'}</p>
            </div>
 -        }
 -      />
@@ -856,7 +893,7 @@ index b5d2996a2..a0ddfb566 100644
        <Dialog open={newAppDialogOpen} onOpenChange={setNewAppDialogOpen}>
          <DialogContent className="bg-bg-surface border-overlay/10">
            <DialogHeader>
-@@ -620,7 +800,7 @@ export default function UpdatesPage() {
+@@ -620,7 +836,7 @@ export default function UpdatesPage() {
                    <>
                      <p>
                        <T><Var><span className="font-medium text-text-primary">{pendingNewAppUpdate?.display_name}</span></Var> was matched
@@ -865,7 +902,7 @@ index b5d2996a2..a0ddfb566 100644
                      </p>
                      <ul className="space-y-1.5 text-sm">
                        <li className="flex items-start gap-2">
-@@ -698,7 +878,7 @@ export default function UpdatesPage() {
+@@ -698,7 +914,7 @@ export default function UpdatesPage() {
                    : 'bg-violet-600 hover:bg-violet-700'
                )}
              >
@@ -874,7 +911,7 @@ index b5d2996a2..a0ddfb566 100644
              </Button>
            </DialogFooter>
          </DialogContent>
-@@ -711,7 +891,7 @@ export default function UpdatesPage() {
+@@ -711,7 +927,7 @@ export default function UpdatesPage() {
            initial={shouldReduceMotion ? { opacity: 1 } : 'hidden'}
            animate={shouldReduceMotion ? { opacity: 1 } : 'visible'}
            role="alert"
@@ -883,7 +920,7 @@ index b5d2996a2..a0ddfb566 100644
          >
            <div className="flex items-center justify-between gap-3">
              <div className="flex items-center gap-3">
-@@ -732,114 +912,73 @@ export default function UpdatesPage() {
+@@ -732,114 +948,73 @@ export default function UpdatesPage() {
                  onClick={() => setShowCriticalOnly(true)}
                  className="text-status-warning hover:text-status-warning hover:bg-status-warning/10 text-xs font-medium flex-shrink-0"
                >
@@ -1031,7 +1068,7 @@ index b5d2996a2..a0ddfb566 100644
                      showCriticalOnly
                        ? 'bg-status-warning/20 text-status-warning hover:bg-status-warning/30 border border-status-warning/20'
                        : 'text-text-secondary hover:text-text-primary'
-@@ -850,17 +989,17 @@ export default function UpdatesPage() {
+@@ -850,17 +1025,17 @@ export default function UpdatesPage() {
                    {criticalCount > 0 && (
                      <span className="ml-1 tabular-nums">{criticalCount}</span>
                    )}
@@ -1053,7 +1090,7 @@ index b5d2996a2..a0ddfb566 100644
                      showUnmanaged
                        ? 'bg-accent-violet/20 text-accent-violet hover:bg-accent-violet/30 border border-accent-violet/20'
                        : 'text-text-secondary hover:text-text-primary'
-@@ -868,16 +1007,29 @@ export default function UpdatesPage() {
+@@ -868,16 +1043,29 @@ export default function UpdatesPage() {
                  >
                    <ShieldOff className="w-3.5 h-3.5 mr-1.5" />
                    <T>Unmanaged</T>
@@ -1086,7 +1123,7 @@ index b5d2996a2..a0ddfb566 100644
                          updateTypeFilter
                            ? 'bg-accent-cyan/20 text-accent-cyan hover:bg-accent-cyan/30 border border-accent-cyan/20'
                            : 'text-text-secondary hover:text-text-primary'
-@@ -887,10 +1039,11 @@ export default function UpdatesPage() {
+@@ -887,10 +1075,11 @@ export default function UpdatesPage() {
                        {updateTypeFilter ? <T>{updateTypeFilter.charAt(0).toUpperCase() + updateTypeFilter.slice(1)}</T> : <T>Type</T>}
                      </Button>
                    </DropdownMenuTrigger>
@@ -1100,7 +1137,7 @@ index b5d2996a2..a0ddfb566 100644
                        onClick={() => setUpdateTypeFilter(null)}
                        className={cn('text-sm', !updateTypeFilter && 'text-accent-cyan')}
                      >
-@@ -898,6 +1051,7 @@ export default function UpdatesPage() {
+@@ -898,6 +1087,7 @@ export default function UpdatesPage() {
                        {!updateTypeFilter && <CheckCircle2 className="w-3.5 h-3.5 ml-auto text-accent-cyan" />}
                      </DropdownMenuItem>
                      <DropdownMenuItem
@@ -1108,7 +1145,7 @@ index b5d2996a2..a0ddfb566 100644
                        onClick={() => setUpdateTypeFilter('major')}
                        className={cn('text-sm', updateTypeFilter === 'major' && 'text-status-warning')}
                      >
-@@ -905,6 +1059,7 @@ export default function UpdatesPage() {
+@@ -905,6 +1095,7 @@ export default function UpdatesPage() {
                        <span className="ml-auto text-[11px] text-text-muted tabular-nums">{updateTypeCounts.major}</span>
                      </DropdownMenuItem>
                      <DropdownMenuItem
@@ -1116,7 +1153,7 @@ index b5d2996a2..a0ddfb566 100644
                        onClick={() => setUpdateTypeFilter('minor')}
                        className={cn('text-sm', updateTypeFilter === 'minor' && 'text-accent-cyan')}
                      >
-@@ -912,6 +1067,7 @@ export default function UpdatesPage() {
+@@ -912,6 +1103,7 @@ export default function UpdatesPage() {
                        <span className="ml-auto text-[11px] text-text-muted tabular-nums">{updateTypeCounts.minor}</span>
                      </DropdownMenuItem>
                      <DropdownMenuItem
@@ -1124,7 +1161,7 @@ index b5d2996a2..a0ddfb566 100644
                        onClick={() => setUpdateTypeFilter('patch')}
                        className={cn('text-sm', updateTypeFilter === 'patch' && 'text-status-success')}
                      >
-@@ -919,34 +1075,46 @@ export default function UpdatesPage() {
+@@ -919,34 +1111,46 @@ export default function UpdatesPage() {
                        <span className="ml-auto text-[11px] text-text-muted tabular-nums">{updateTypeCounts.patch}</span>
                      </DropdownMenuItem>
                    </DropdownMenuContent>
@@ -1182,7 +1219,7 @@ index b5d2996a2..a0ddfb566 100644
                    <div className="flex items-center gap-2">
                      <span className={cn(
                        'text-xs tabular-nums whitespace-nowrap',
-@@ -967,10 +1135,52 @@ export default function UpdatesPage() {
+@@ -967,10 +1171,52 @@ export default function UpdatesPage() {
                      )}
                    </div>
                  )}
@@ -1235,7 +1272,7 @@ index b5d2996a2..a0ddfb566 100644
            {mspTenantSelectionRequired ? (
              <AnimatedEmptyState
                icon={Package}
-@@ -980,7 +1190,7 @@ export default function UpdatesPage() {
+@@ -980,7 +1226,7 @@ export default function UpdatesPage() {
                showOrbs={false}
              />
            ) : isLoadingUpdates ? (
@@ -1244,7 +1281,7 @@ index b5d2996a2..a0ddfb566 100644
            ) : updatesError ? (
              <AnimatedEmptyState
                icon={XCircle}
-@@ -988,7 +1198,7 @@ export default function UpdatesPage() {
+@@ -988,7 +1234,7 @@ export default function UpdatesPage() {
                description={updatesError.message}
                color="neutral"
                action={{
@@ -1253,7 +1290,7 @@ index b5d2996a2..a0ddfb566 100644
                  onClick: () => refetchUpdates(),
                  variant: 'secondary',
                }}
-@@ -997,20 +1207,37 @@ export default function UpdatesPage() {
+@@ -997,20 +1243,37 @@ export default function UpdatesPage() {
              <motion.div
                initial={{ opacity: 0 }}
                animate={{ opacity: 1 }}
@@ -1295,7 +1332,7 @@ index b5d2996a2..a0ddfb566 100644
              <AnimatedEmptyState
                icon={Search}
                title={<T>No updates match your filters</T>}
-@@ -1018,66 +1245,203 @@ export default function UpdatesPage() {
+@@ -1018,66 +1281,203 @@ export default function UpdatesPage() {
                color="neutral"
                showOrbs={false}
                action={{
@@ -1313,7 +1350,7 @@ index b5d2996a2..a0ddfb566 100644
 -              color="cyan"
 -            />
 +            <section aria-labelledby="empty-updates" className="glass-light rounded-xl border border-overlay/10 px-4 py-10 text-center">
-+              {lastCheck?.result === 'success' ? <>
++              {!catalogUnavailable && !checkError && !isRefreshing && lastCheck?.result === 'success' ? <>
 +                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-xl border border-status-success/20 bg-status-success/10">
 +                  <CheckCircle2 className="h-7 w-7 text-status-success" aria-hidden="true" />
 +                </div>
@@ -1366,9 +1403,9 @@ index b5d2996a2..a0ddfb566 100644
 +            highlight ? 'border-accent-cyan/50 ring-2 ring-accent-cyan/40' : 'border-overlay/10'
 +          )}
 +        >
-+          <UpdateSchedule appsOn={policiesData && !policiesFailed ? autoUpdateCount : undefined} onShowApps={() => setAutoUpdateModalOpen(true)} />
++          <UpdateSchedule summaryOnly appsOn={policiesData && !policiesFailed ? autoUpdateCount : undefined} onShowApps={() => setAutoUpdateModalOpen(true)} />
 +          {policiesFailed && <p role="alert" className="pb-2 text-sm text-status-error">Could not load enabled apps. <button className="underline" onClick={() => void retryPolicies()}>Try again</button></p>}
-+          <InstallationPolicyPanel key={tenantId || 'current'} apps={autoUpdatePolicies} />
++          <InstallationPolicyPanel summaryOnly key={tenantId || 'current'} apps={autoUpdatePolicies} />
 +          <StartupInstallations key={`startup:${tenantId || 'current'}`} />
 +        </section>
 +      )}
@@ -1961,18 +1998,28 @@ index 000000000..a81b54d46
 +});
 diff --git a/app/api/hrm/update-schedule/route.ts b/app/api/hrm/update-schedule/route.ts
 new file mode 100644
-index 000000000..f9a323f7f
+index 000000000..74ebc5448
 --- /dev/null
 +++ b/app/api/hrm/update-schedule/route.ts
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,86 @@
 +import { NextRequest, NextResponse } from 'next/server';
 +import { parseAccessToken } from '@/lib/auth-utils';
 +import { isSqliteMode } from '@/lib/db';
-+import { BLACKOUT_LABEL_MAX, blackoutError, scheduleError, updateWindowState, type UpdateSchedule } from '@/lib/hrm/update-window';
++import { BLACKOUT_LABEL_MAX, DAY_NAMES, blackoutError, scheduleError, updateWindowState, type UpdateBlackout, type UpdateSchedule } from '@/lib/hrm/update-window';
 +
 +/** HRM patch 0030: the tenant's update schedule and blackouts. */
 +const reply = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
 +const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++
++function windowText(s: UpdateSchedule) {
++  const days = s.days.length === 7 ? 'every day' : s.days.map(day => DAY_NAMES[day].slice(0, 3)).join(', ') || 'no days';
++  const hours = `${s.startHour}:00 to ${s.endHour}:00${s.endHour < s.startHour ? ' next day' : ''}`;
++  return `${s.enabled ? 'restricted' : 'unrestricted'} (${days}, ${hours} Maryland time)`;
++}
++
++function blackoutText(b: UpdateBlackout) {
++  return `blackout${b.label ? ` “${b.label}”` : ''}: ${b.startsOn} through ${b.endsOn}`;
++}
 +
 +async function view(tenant: string) {
 +  const { sqliteUpdateSchedule: store } = await import('@/lib/db/sqlite');
@@ -1993,29 +2040,50 @@ index 000000000..f9a323f7f
 +  if (!user) return reply({ error: 'Authentication required' }, 401);
 +  if (!isSqliteMode()) return reply({ error: 'Update schedules need this server’s SQLite mode.' }, 409);
 +  const body = await request.json().catch(() => null);
-+  const { sqliteUpdateSchedule: store } = await import('@/lib/db/sqlite');
++  const { sqliteUpdateSchedule: store, sqliteConfigurationHistory: history } = await import('@/lib/db/sqlite');
 +  if (body?.action === 'setPaused') {
 +    if (typeof body.paused !== 'boolean') return reply({ error: 'Choose pause or resume.' }, 400);
-+    store.setPaused(user.tenantId, body.paused);
++    history.change(user, () => {
++      if (!!store.get(user.tenantId).paused === body.paused) return null;
++      store.setPaused(user.tenantId, body.paused);
++      return body.paused ? 'Paused automatic publishing' : 'Resumed automatic publishing';
++    });
 +    return reply(await view(user.tenantId));
 +  }
 +  if (body?.action === 'save') {
 +    const s = body.schedule as UpdateSchedule;
 +    const error = scheduleError(s);
 +    if (error) return reply({ error }, 400);
-+    store.save(user.tenantId, { enabled: s.enabled, days: s.days, startHour: s.startHour, endHour: s.endHour });
++    history.change(user, () => {
++      const before = windowText(store.get(user.tenantId));
++      const next = { enabled: s.enabled, days: [...s.days].sort(), startHour: s.startHour, endHour: s.endHour };
++      const after = windowText(next);
++      if (before === after) return null;
++      store.save(user.tenantId, next);
++      return `Publishing window: ${before} → ${after}`;
++    });
 +    return reply(await view(user.tenantId));
 +  }
 +  if (body?.action === 'addBlackout') {
 +    const b = { startsOn: body.startsOn, endsOn: body.endsOn, label: typeof body.label === 'string' ? body.label.slice(0, BLACKOUT_LABEL_MAX + 1) : '' };
 +    const error = blackoutError(b);
 +    if (error) return reply({ error }, 400);
-+    try { store.addBlackout(user.tenantId, b); } catch (e) { return reply({ error: e instanceof Error ? e.message : 'Could not add the blackout.' }, 409); }
++    try {
++      history.change(user, () => `Added ${blackoutText(store.addBlackout(user.tenantId, b))}`);
++    } catch (e) {
++      if (e instanceof Error && e.message.startsWith('Remove an old blackout')) return reply({ error: e.message }, 409);
++      return reply({ error: 'Could not add the blackout.' }, 500);
++    }
 +    return reply(await view(user.tenantId));
 +  }
 +  if (body?.action === 'removeBlackout') {
 +    if (typeof body.id !== 'string' || !GUID.test(body.id)) return reply({ error: 'Invalid blackout.' }, 400);
-+    if (!store.removeBlackout(user.tenantId, body.id)) return reply({ error: 'This blackout was already removed.' }, 404);
++    const removed = history.change(user, () => {
++      const previous = store.blackout(user.tenantId, body.id);
++      if (!previous || !store.removeBlackout(user.tenantId, body.id)) return null;
++      return `Removed ${blackoutText(previous)}`;
++    });
++    if (!removed) return reply({ error: 'This blackout was already removed.' }, 404);
 +    return reply(await view(user.tenantId));
 +  }
 +  return reply({ error: 'Invalid action' }, 400);
@@ -2525,13 +2593,48 @@ index 2196ce2c8..251f46f26 100644
      if (error) {
        return NextResponse.json(
 diff --git a/app/api/updates/refresh/route.sqlite.test.ts b/app/api/updates/refresh/route.sqlite.test.ts
-index 7df066342..6c325b679 100644
+index 7df066342..4055d1dc2 100644
 --- a/app/api/updates/refresh/route.sqlite.test.ts
 +++ b/app/api/updates/refresh/route.sqlite.test.ts
-@@ -53,6 +53,19 @@ describe('updates refresh route in SQLite mode', () => {
+@@ -6,6 +6,9 @@ import { join } from 'node:path';
+
+ const parseAccessTokenMock = vi.hoisted(() => vi.fn());
+ vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: parseAccessTokenMock }));
++const catalog = vi.hoisted(() => vi.fn());
++vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => ({ getAppsByWingetIds: catalog }) }));
++vi.mock('@/lib/hrm/intune-app-ids', () => ({ listWin32AppIds: async () => new Set(['app-1']) }));
+
+ let tempDir: string;
+ let route: typeof import('@/app/api/updates/refresh/route');
+@@ -53,6 +56,44 @@ describe('updates refresh route in SQLite mode', () => {
      expect(await response.json()).toMatchObject({ success: true, mode: 'sqlite', refreshedCount: 0, updateCount: 0 });
    });
  
++  it('only evaluates automatic starts for literal true and reports held updates and catalog outages', async () => {
++    const { sqliteDb, sqliteUpdateSchedule } = await import('@/lib/db/sqlite');
++    await sqliteDb.uploadHistory.create({ id: 'history', user_id: 'u2', intune_tenant_id: 't1',
++      winget_id: 'Vendor.App', intune_app_id: 'app-1', display_name: 'App', version: '1.0.0' });
++    await sqliteDb.updatePolicies.upsert({ user_id: 'u2', tenant_id: 't1', winget_id: 'Vendor.App',
++      policy_type: 'auto_update', is_enabled: true, original_upload_history_id: 'history' });
++    sqliteUpdateSchedule.setPaused('t1', true);
++    catalog.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
++
++    for (const runAutomaticUpdates of [undefined, false, 'true', 1, true]) {
++      const response = await route.POST(request({ runAutomaticUpdates }));
++      expect(await response.json()).toMatchObject({ updateCount: 1, triggered: 0, errors: 0,
++        held: runAutomaticUpdates === true ? 1 : 0, catalogUnavailable: false });
++    }
++    catalog.mockRejectedValueOnce(new Error('offline'));
++    expect(await (await route.POST(request())).json()).toMatchObject({ catalogUnavailable: true });
++    expect(await sqliteDb.updateCheckResults.list('u2', {})).toHaveLength(1);
++  });
++
++  it('rejects a different requested tenant or a token with no tenant', async () => {
++    expect((await route.POST(request({ tenant_id: 't9', runAutomaticUpdates: true }))).status).toBe(403);
++    parseAccessTokenMock.mockResolvedValue({ userId: 'u1' });
++    expect((await route.POST(request({ runAutomaticUpdates: true }))).status).toBe(403);
++  });
++
 +  // HRM patch 0049: Refresh cleans every user's stale rows in the caller's tenant.
 +  it("removes a teammate's row for an app that is no longer deployed", async () => {
 +    const { sqliteDb } = await import('@/lib/db/sqlite');
@@ -2549,7 +2652,7 @@ index 7df066342..6c325b679 100644
      parseAccessTokenMock.mockResolvedValue(null);
      const response = await route.POST(request());
 diff --git a/app/api/updates/refresh/route.ts b/app/api/updates/refresh/route.ts
-index a983fe2eb..b9e19f124 100644
+index a983fe2eb..76c735039 100644
 --- a/app/api/updates/refresh/route.ts
 +++ b/app/api/updates/refresh/route.ts
 @@ -8,6 +8,7 @@ import { parseVersion } from '@/lib/version-compare';
@@ -2560,17 +2663,36 @@ index a983fe2eb..b9e19f124 100644
  import { parseAccessToken } from '@/lib/auth-utils';
  import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
  import { GET as getLiveIntuneUpdates } from '@/app/api/intune/apps/updates/route';
-@@ -62,7 +63,16 @@ export async function POST(request: NextRequest) {
+@@ -16,6 +17,7 @@ import type { AppUpdateInfo } from '@/types/inventory';
+
+ interface RefreshRequestBody {
+   tenant_id?: string;
++  runAutomaticUpdates?: boolean;
+ }
+
+ // Calling the live route does not inherit its Vercel duration configuration.
+@@ -56,13 +58,26 @@ export async function POST(request: NextRequest) {
+     }
+
+     const body = (await request.json().catch(() => ({}))) as RefreshRequestBody;
+-    const requestedTenantId = body.tenant_id?.trim() || null;
++    const requestedTenantId = body?.tenant_id?.trim() || null;
+
+     // Self-hosted SQLite: run the same catalog check as the cron. The live
      // Graph matching path needs the hosted consent plus the claimed and manual
      // mapping tables, which a self-hosted deployment does not have.
      if (isSqliteMode()) {
 -      const summary = await runSqliteUpdateCheck(getDatabase(), { userId: user.userId });
++      if (!user.tenantId?.trim() || (requestedTenantId && requestedTenantId !== user.tenantId)) {
++        return NextResponse.json({ error: 'Tenant access denied' }, { status: 403 });
++      }
 +      // HRM patch 0020: "Check now" also looks for new GitHub releases of custom apps
 +      const { sqliteCustomReleases } = await import('@/lib/db/sqlite');
 +      const summary = await runSqliteUpdateCheck(getDatabase(), {
 +        userId: user.userId,
 +        // HRM patch 0049: clean every user's stale rows in the caller's tenant, not only their own
-+        tenantId: user.tenantId || undefined,
++        tenantId: user.tenantId,
++        runAutomaticUpdates: body?.runAutomaticUpdates === true,
 +        customReleases: { store: sqliteCustomReleases },
 +        // HRM patch 0023: skip copies deleted in Intune
 +        existingAppIds: listWin32AppIds,
@@ -2578,7 +2700,16 @@ index a983fe2eb..b9e19f124 100644
        return NextResponse.json({
          success: true,
          mode: 'sqlite',
-@@ -134,7 +144,6 @@ export async function POST(request: NextRequest) {
+@@ -71,6 +86,8 @@ export async function POST(request: NextRequest) {
+         updateCount: summary.available,
+         triggered: summary.triggered,
+         skipped: summary.skipped,
++        held: summary.held,
++        catalogUnavailable: summary.catalogUnavailable ?? false,
+         errors: summary.errors,
+       });
+     }
+@@ -134,7 +151,6 @@ export async function POST(request: NextRequest) {
      const { data: priorRows } = await supabase
        .from('update_check_results')
        .select('winget_id, intune_app_id, latest_version, notified_at')
@@ -2586,7 +2717,7 @@ index a983fe2eb..b9e19f124 100644
        .eq('tenant_id', tenantId);
      const priorMap = new Map<string, { latest_version: string; notified_at: string | null }>();
      (priorRows as Array<{ winget_id: string; intune_app_id: string; latest_version: string; notified_at: string | null }> | null)?.forEach(
-@@ -186,7 +195,6 @@ export async function POST(request: NextRequest) {
+@@ -186,7 +202,6 @@ export async function POST(request: NextRequest) {
      const { data: existingRows, error: existingRowsError } = await supabase
        .from('update_check_results')
        .select('id, winget_id, intune_app_id')
@@ -3481,10 +3612,10 @@ index 000000000..9473ad6ff
 +}
 diff --git a/components/hrm/UpdateBehaviorSettings.test.ts b/components/hrm/UpdateBehaviorSettings.test.ts
 new file mode 100644
-index 000000000..93ab5615b
+index 000000000..92f04fba5
 --- /dev/null
 +++ b/components/hrm/UpdateBehaviorSettings.test.ts
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,90 @@
 +// @vitest-environment happy-dom
 +// HRM patch 0051: Settings' update switches only where they take effect; a link to App updates on SQLite.
 +import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -3560,7 +3691,9 @@ index 000000000..93ab5615b
 +    expect(el.textContent).toContain('Use Edit schedule to set days, hours, pauses and blackouts for all apps.');
 +    const links = [...el.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href')]);
 +    expect(links).toContainEqual(['Open App updates', '/dashboard/updates']);
-+    expect(links).toContainEqual(['Open Apps, then the app', '/dashboard/inventory']);
++    expect(links).toContainEqual(['Open Intune apps', '/dashboard/inventory']);
++    expect(links).toContainEqual(['Open Update automation', '/dashboard/settings?tab=automation']);
++    expect(links).toContainEqual(['Open Installation defaults', '/dashboard/settings?tab=installation']);
 +    expect(el.textContent).toContain('Daily at 3:30 AM and 3:30 PM, Maryland time. Fixed on the server.');
 +    expect(el.textContent).toContain('An update replaces the previous version and keeps its groups.');
 +    expect(el.textContent).not.toContain('This is informational');
@@ -3596,10 +3729,10 @@ index 000000000..b5a5ceba5
 +}
 diff --git a/components/hrm/UpdateSchedule.render.test.ts b/components/hrm/UpdateSchedule.render.test.ts
 new file mode 100644
-index 000000000..e645cd0c2
+index 000000000..d55b670fd
 --- /dev/null
 +++ b/components/hrm/UpdateSchedule.render.test.ts
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,152 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -3611,7 +3744,7 @@ index 000000000..e645cd0c2
 +  const blackouts = state.blackout ? [{ id: '1', startsOn: '2026-03-07', endsOn: '2026-03-08', label: 'Holiday freeze' }] : [];
 +  return { data: { supported: true, schedule, blackouts, window: updateWindowState(schedule, blackouts, new Date('2026-03-07T21:00:00Z')) }, action: { mutate: state.mutate, reset: state.reset, isPending: false } };
 +} }));
-+import { AutomaticUpdatesPausedAlert, UpdateSchedule, openPublishingWindow } from './UpdateSchedule';
++import { AutomaticUpdatesPausedAlert, UpdateSchedule } from './UpdateSchedule';
 +(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 +let root: Root;
 +const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent === label)!;
@@ -3673,7 +3806,9 @@ index 000000000..e645cd0c2
 +    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Holiday');
 +    input.dispatchEvent(new Event('input', { bubbles: true }));
 +  });
++  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
 +  await act(async () => button('Cancel').click());
++  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
 +  expect(confirm).toHaveBeenCalledOnce();
 +  expect(document.querySelector('[role="dialog"]')).toBeNull();
 +  expect(state.mutate).not.toHaveBeenCalled();
@@ -3687,6 +3822,9 @@ index 000000000..e645cd0c2
 +  expect(row.textContent).not.toContain('Resume automatic updates');
 +  const resume = [...document.querySelectorAll('button')].filter(b => b.textContent === 'Resume automatic updates');
 +  expect(resume).toHaveLength(1);
++  vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true));
++  await act(async () => resume[0].click());
++  expect(state.mutate).not.toHaveBeenCalled();
 +  await act(async () => resume[0].click());
 +  expect(state.mutate.mock.calls[0][0]).toEqual({ action: 'setPaused', paused: false });
 +});
@@ -3706,6 +3844,16 @@ index 000000000..e645cd0c2
 +  await act(async () => button('Save schedule').click());
 +  expect(state.mutate.mock.calls[0][0]).toMatchObject({ action: 'save', schedule: { enabled: true, startHour: 19, endHour: 5 } });
 +});
++it('does not reopen publishing without confirmation', async () => {
++  vi.stubGlobal('confirm', vi.fn(() => false));
++  Object.assign(state.schedule, { enabled: true, days: [1] });
++  await render();
++  await act(async () => button('Edit schedule').click());
++  await act(async () => document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!.click());
++  await act(async () => button('Save schedule').click());
++  expect(window.confirm).toHaveBeenCalledOnce();
++  expect(state.mutate).not.toHaveBeenCalled();
++});
 +it('saves an unrestricted schedule without resuming paused automatic updates', async () => {
 +  state.paused = true;
 +  state.schedule.enabled = true;
@@ -3721,7 +3869,7 @@ index 000000000..e645cd0c2
 +  expect(state.mutate.mock.calls[0][0]).toEqual({ action: 'save', schedule: { ...state.schedule, enabled: false } });
 +  expect(state.mutate.mock.calls.some(([body]) => body.action === 'setPaused')).toBe(false);
 +});
-+it('opens the publishing window panel from the paused alert, which shows only while paused', async () => {
++it('links the paused alert and read-only summary to organization settings', async () => {
 +  await act(async () => root.render(createElement('div', null, createElement(AutomaticUpdatesPausedAlert), createElement(UpdateSchedule, { appsOn: 1 }))));
 +  expect(document.body.textContent).not.toContain('Automatic updates are paused for all apps.');
 +  state.paused = true;
@@ -3732,9 +3880,10 @@ index 000000000..e645cd0c2
 +  expect(hint!.closest('.hidden, [hidden]')).toBeNull();
 +  expect(document.body.textContent).toContain('1 app enabled');
 +  expect(document.querySelector('[role="dialog"]')).toBeNull();
-+  await act(async () => openPublishingWindow());
-+  expect(document.querySelector('[role="dialog"] h2')!.textContent).toBe('Publishing window');
-+  expect(document.querySelector('[role="dialog"] details')!.textContent).toContain('Review update for one app or Review updates, then Start updates for a batch');
++  expect(document.querySelector('a[href="/dashboard/settings?tab=automation"]')?.textContent).toBe('Manage schedule');
++  await act(async () => root.render(createElement(UpdateSchedule, { summaryOnly: true })));
++  expect(document.querySelector('a[href="/dashboard/settings?tab=automation"]')?.textContent).toBe('Manage');
++  expect(button('Edit schedule')).toBeUndefined();
 +});
 diff --git a/components/hrm/UpdateSchedule.test.ts b/components/hrm/UpdateSchedule.test.ts
 new file mode 100644
@@ -3765,18 +3914,19 @@ index 000000000..9f815af75
 +});
 diff --git a/components/hrm/UpdateSchedule.tsx b/components/hrm/UpdateSchedule.tsx
 new file mode 100644
-index 000000000..f6d8bc9da
+index 000000000..8b88c0c72
 --- /dev/null
 +++ b/components/hrm/UpdateSchedule.tsx
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,196 @@
 +'use client';
 +import Link from 'next/link';
 +import { useEffect, useState } from 'react';
 +import { AlertTriangle } from 'lucide-react';
 +import { useUpdateSchedule } from '@/hooks/useUpdateSchedule';
++import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 +import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 +import { Button } from '@/components/ui/button';
-+import { BLACKOUT_LABEL_MAX, DAY_NAMES, formatMarylandTime, scheduleError, type UpdateSchedule as Schedule } from '@/lib/hrm/update-window';
++import { BLACKOUT_LABEL_MAX, DAY_NAMES, formatMarylandTime, scheduleError, updateWindowState, type UpdateSchedule as Schedule } from '@/lib/hrm/update-window';
 +import { StatusStripRow, StripPill } from './StatusStripRow';
 +import { VERSION_CHECK_TIMES } from './VersionDiscovery';
 +
@@ -3809,9 +3959,8 @@ index 000000000..f6d8bc9da
 +  return `${dayText}, ${hours}`;
 +}
 +
-+const OPEN_EVENT = 'hrm:open-publishing-window';
-+/** Opens the publishing window panel from the paused alert above the list. */
-+export function openPublishingWindow() { window.dispatchEvent(new Event(OPEN_EVENT)); }
++const settingsHref = '/dashboard/settings?tab=automation';
++const confirmResume = () => window.confirm('Resume automatic updates for the whole organization? Eligible apps can publish to Intune during the publishing window.');
 +
 +/** Above the update list, only while automatic updates are paused, so a pause is never missed. */
 +export function AutomaticUpdatesPausedAlert() {
@@ -3826,8 +3975,8 @@ index 000000000..f6d8bc9da
 +      </div>
 +    </div>
 +    <span className="flex flex-wrap items-center gap-2">
-+      <Button variant="outline" size="sm" className="whitespace-nowrap" disabled={action.isPending} onClick={() => action.mutate({ action: 'setPaused', paused: false })}>{action.isPending ? 'Saving…' : 'Resume automatic updates'}</Button>
-+      <Button variant="ghost" size="sm" className="whitespace-nowrap text-accent-cyan hover:text-accent-cyan" onClick={openPublishingWindow}>Edit schedule</Button>
++      <Button variant="outline" size="sm" className="whitespace-nowrap" disabled={action.isPending} onClick={() => { if (confirmResume()) action.mutate({ action: 'setPaused', paused: false }); }}>{action.isPending ? 'Saving…' : 'Resume automatic updates'}</Button>
++      <Link href={settingsHref} className="text-accent-cyan hover:underline">Manage schedule</Link>
 +    </span>
 +    {action.error && <p role="alert" className="w-full text-sm text-status-error">{action.error.message}</p>}
 +  </div>;
@@ -3835,19 +3984,13 @@ index 000000000..f6d8bc9da
 +
 +const formatDate = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 +
-+export function UpdateSchedule({ appsOn, onShowApps }: { appsOn?: number; onShowApps?: () => void } = {}) {
++export function UpdateSchedule({ appsOn, onShowApps, summaryOnly }: { appsOn?: number; onShowApps?: () => void; summaryOnly?: boolean } = {}) {
 +  const { data, error, isLoading, action } = useUpdateSchedule();
 +  const [editing, setEditing] = useState(false);
 +  const [draft, setDraft] = useState<Schedule | null>(null);
 +  const [blackout, setBlackout] = useState({ startsOn: '', endsOn: '', label: '' });
 +  useEffect(() => { if (!editing) setBlackout({ startsOn: '', endsOn: '', label: '' }); }, [editing]);
 +  const schedule = data?.schedule;
-+  useEffect(() => {
-+    const open = () => { if (editing || !schedule || action.isPending) return; action.reset(); setDraft(schedule); setEditing(true); };
-+    window.addEventListener(OPEN_EVENT, open);
-+    return () => window.removeEventListener(OPEN_EVENT, open);
-+  }, [schedule, action, editing]);
-+  if (data?.supported === false) return null;
 +  const w = data?.window;
 +  const hours = Array.from({ length: 25 }, (_, h) => h);
 +  const dirty = draft && schedule && (draft.enabled !== schedule.enabled || (draft.enabled && (
@@ -3855,6 +3998,8 @@ index 000000000..f6d8bc9da
 +  )));
 +  const problem = draft?.enabled ? scheduleError(draft) : null;
 +  const pendingBlackout = !!(blackout.label || blackout.startsOn || blackout.endsOn);
++  useUnsavedChanges(editing && (action.isPending || !!dirty || pendingBlackout));
++  if (data?.supported === false) return null;
 +  function close() {
 +    if (action.isPending) return;
 +    if ((dirty || pendingBlackout) && !window.confirm('Discard unsaved changes? Pauses, resumes and blackouts already applied will stay in effect.')) return;
@@ -3863,6 +4008,7 @@ index 000000000..f6d8bc9da
 +  }
 +  function save() {
 +    if (!draft || !schedule) return;
++    if (!w?.open && updateWindowState({ ...draft, paused: schedule.paused }, data?.blackouts ?? []).open && !confirmResume()) return;
 +    // Pause and blackout controls have their own writes. Never replay them from the draft.
 +    const { days, startHour, endHour } = draft.enabled ? draft : schedule;
 +    action.mutate({ action: 'save', schedule: { enabled: draft.enabled, days, startHour, endHour } }, {
@@ -3887,7 +4033,9 @@ index 000000000..f6d8bc9da
 +      <summary className="cursor-pointer text-sm font-medium text-text-primary">Blackouts ({data.blackouts.length})</summary>
 +      <p className="text-sm text-text-secondary">Blackouts hold automatic updates, pilot starts and wider approvals. You can still review pilot results and start ordinary manual updates.</p>
 +      <ul className="space-y-1 text-sm">{data.blackouts.map((b) => <li key={b.id} className="flex flex-wrap items-center gap-3"><span className="text-text-primary">{b.label}</span><span className="text-text-secondary">{formatDate(b.startsOn)}{b.endsOn !== b.startsOn ? ` to ${formatDate(b.endsOn)}` : ''}</span>
-+        <button className={secondary} disabled={action.isPending} onClick={() => action.mutate({ action: 'removeBlackout', id: b.id })}>Remove blackout</button></li>)}</ul>
++        <button className={secondary} disabled={action.isPending} onClick={() => {
++          if (window.confirm(`Remove “${b.label}” for the whole organization? Eligible updates may publish immediately.`)) action.mutate({ action: 'removeBlackout', id: b.id });
++        }}>Remove blackout</button></li>)}</ul>
 +      <form className="flex flex-wrap items-end gap-2 text-sm" onSubmit={(e) => { e.preventDefault(); action.mutate({ action: 'addBlackout', ...blackout }, { onSuccess: () => setBlackout({ startsOn: '', endsOn: '', label: '' }) }); }}>
 +        <label className="flex flex-col gap-1">Name<input className={field} maxLength={BLACKOUT_LABEL_MAX} placeholder="Month-end close" value={blackout.label} onChange={(e) => setBlackout({ ...blackout, label: e.target.value })} /></label>
 +        <label className="flex flex-col gap-1">First day<input type="date" className={field} value={blackout.startsOn} onChange={(e) => setBlackout({ ...blackout, startsOn: e.target.value, endsOn: blackout.endsOn || e.target.value })} /></label>
@@ -3895,7 +4043,9 @@ index 000000000..f6d8bc9da
 +        <Button type="submit" variant="outline" disabled={action.isPending}>Add blackout</Button>
 +      </form>
 +    </details>;
-+  const pauseButton = schedule && <Button variant="outline" size="sm" disabled={action.isPending} onClick={() => action.mutate({ action: 'setPaused', paused: !schedule.paused })}>{action.isPending && action.variables?.action === 'setPaused' ? 'Saving…' : schedule.paused ? 'Resume automatic updates' : 'Pause automatic updates'}</Button>;
++  const pauseButton = schedule && <Button variant="outline" size="sm" disabled={action.isPending} onClick={() => {
++    if (!schedule.paused || confirmResume()) action.mutate({ action: 'setPaused', paused: !schedule.paused });
++  }}>{action.isPending && action.variables?.action === 'setPaused' ? 'Saving…' : schedule.paused ? 'Resume automatic updates' : 'Pause automatic updates'}</Button>;
 +  // App updates' status bar: the window's state and a few words, the apps with Automatic updates on, and
 +  // the editor. Pausing, check times and blackouts are in the panel; while paused, Resume is in the alert above the list.
 +  const appsText = appsOn === undefined ? null : appsOn === 1 ? '1 app enabled' : `${appsOn} apps enabled`;
@@ -3910,7 +4060,7 @@ index 000000000..f6d8bc9da
 +    <span className="text-xs text-text-muted">{state !== 'Open' && 'Usual hours: '}{windowLabel(schedule)}{schedule.enabled && ', Maryland time'}
 +      {!w?.blackout && !!data?.blackouts?.length && ` · ${data.blackouts.length} current or upcoming blackout${data.blackouts.length === 1 ? '' : 's'}`}</span>
 +  </>;
-+  const editWindow = schedule && (
++  const editWindow = summaryOnly ? <Link href={settingsHref} className={secondary} aria-label="Manage publishing window">Manage</Link> : schedule && (
 +      <Dialog open={editing} onOpenChange={value => { if (!value) close(); else if (!action.isPending) { action.reset(); setDraft(schedule); setEditing(true); } }}>
 +        <DialogTrigger asChild><Button variant="link" size="sm" className="justify-self-start px-0 text-accent-cyan">Edit schedule</Button></DialogTrigger>
 +        <DialogContent side="right" hideCloseButton={action.isPending} onInteractOutside={e => { if (action.isPending) e.preventDefault(); }} onEscapeKeyDown={e => { if (action.isPending) e.preventDefault(); }}>
@@ -3956,6 +4106,7 @@ index 000000000..f6d8bc9da
 +      <h2 className="font-semibold text-text-primary">Automatic updates</h2>
 +      {!error && state && <StripPill tone={state === 'Open' ? 'ok' : 'warn'}>{state}</StripPill>}
 +      {appsText && (onShowApps ? <Button variant="link" size="sm" className="ml-auto px-0 text-accent-cyan" onClick={onShowApps}>{appsText}</Button> : <span>{appsText}</span>)}
++      {summaryOnly && !schedule?.paused && !error && pauseButton}
 +    </div>
 +    <StatusStripRow label="Publishing window:" summary={summary} action={editWindow}>
 +      {error && <p role="alert" className="text-sm text-status-error">{error.message}</p>}
@@ -3965,7 +4116,7 @@ index 000000000..f6d8bc9da
 +}
 diff --git a/components/hrm/VersionDiscovery.tsx b/components/hrm/VersionDiscovery.tsx
 new file mode 100644
-index 000000000..eefb7b976
+index 000000000..7c3d02e94
 --- /dev/null
 +++ b/components/hrm/VersionDiscovery.tsx
 @@ -0,0 +1,70 @@
@@ -3978,11 +4129,11 @@ index 000000000..eefb7b976
 +
 +export const VERSION_CHECK_TIMES = 'Daily at 3:30 AM and 3:30 PM, Maryland time';
 +const ELSEWHERE: { what: string; detail: string; href?: string; link?: string }[] = [
-+  { what: 'Who gets an app', detail: 'Groups, set per app.', href: '/dashboard/inventory', link: 'Open Apps, then the app' },
-+  { what: 'Install dates', detail: 'When a version becomes available and when it must install, set per app.', href: '/dashboard/inventory', link: 'Open Apps, then the app' },
++  { what: 'Who gets an app', detail: 'Choose the app, then Assignments and Edit groups.', href: '/dashboard/inventory', link: 'Open Intune apps' },
++  { what: 'Install dates', detail: 'Choose the app, then Assignments and Install dates to set availability and deadlines for a group.', href: '/dashboard/inventory', link: 'Open Intune apps' },
 +  { what: 'Which apps update on their own', detail: 'Auto-update, Notify only or Ignore, set per app.', href: '/dashboard/updates', link: 'Open App updates' },
-+  { what: 'When automatic updates deploy to Intune', detail: 'Use Edit schedule to set days, hours, pauses and blackouts for all apps.', href: '/dashboard/updates#automatic-updates', link: 'Open App updates' },
-+  { what: 'Installation policy', detail: 'Use Edit installation policy to set prompts and postponement for all apps or one app.', href: '/dashboard/updates#automatic-updates', link: 'Open App updates' },
++  { what: 'When automatic updates deploy to Intune', detail: 'Use Edit schedule to set days, hours, pauses and blackouts for all apps.', href: '/dashboard/settings?tab=automation', link: 'Open Update automation' },
++  { what: 'Installation policy', detail: 'Use Edit installation policy to set prompts and postponement for all apps or one app.', href: '/dashboard/settings?tab=installation', link: 'Open Installation defaults' },
 +];
 +// Settings > General: nothing here is a setting. It lists what is changed on other pages and what is
 +// fixed on the server, so no read-only fact looks like a control. The "app-updates" id is kept for
@@ -5009,7 +5160,7 @@ index 2f6dbf69d..6e3007528 100644
    );
 diff --git a/components/updates/UpdateCard.test.ts b/components/updates/UpdateCard.test.ts
 new file mode 100644
-index 000000000..0acdddf72
+index 000000000..b5ecaab8b
 --- /dev/null
 +++ b/components/updates/UpdateCard.test.ts
 @@ -0,0 +1,284 @@
@@ -5179,7 +5330,7 @@ index 000000000..0acdddf72
 +    expect(review.getAttribute('aria-label')).toBe('Review update Example App to 2.0.0');
 +    expect(review.className).toContain('bg-accent-cyan');
 +    await render(update({ policy: policy() }));
-+    expect(buttons('View schedule')).toHaveLength(1);
++    expect(document.querySelector('a[href="/dashboard/settings?tab=automation"]')?.textContent).toBe('View schedule');
 +    expect(buttons('Review update')[0].getAttribute('role')).toBe('menuitem');
 +    schedule.value = { ...schedule.value, window: { open: true } };
 +    await render(update({ policy: policy() }));
@@ -5298,7 +5449,7 @@ index 000000000..0acdddf72
 +  });
 +});
 diff --git a/components/updates/UpdateCard.tsx b/components/updates/UpdateCard.tsx
-index 479225ee5..ffec75427 100644
+index 479225ee5..e4910c053 100644
 --- a/components/updates/UpdateCard.tsx
 +++ b/components/updates/UpdateCard.tsx
 @@ -10,19 +10,32 @@ import {
@@ -5322,7 +5473,7 @@ index 479225ee5..ffec75427 100644
 +import { useEffect, useRef, useState } from 'react';
 +import { StartPilot, usePilotStart } from '@/components/hrm/PilotRollouts';
 +import { INSTALL_DATES } from '@/components/hrm/AppTimingPanel';
-+import { openPublishingWindow, windowLabel } from '@/components/hrm/UpdateSchedule';
++import { windowLabel } from '@/components/hrm/UpdateSchedule';
 +import { useUpdateSchedule } from '@/hooks/useUpdateSchedule';
 +import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 +import { AutoUpdateTimingSummary } from '@/components/hrm/InstallationPolicyPanel';
@@ -5801,7 +5952,7 @@ index 479225ee5..ffec75427 100644
 +                <Link href={deploymentLink([update.deployment.id])}>{update.deployment.active ? 'View deployment' : 'Review failure'}</Link>
 +              </Button>
 +            ) : waiting ? (
-+              <Button size="sm" variant="outline" onClick={openPublishingWindow}>View schedule</Button>
++              <Button size="sm" variant="outline" asChild><Link href="/dashboard/settings?tab=automation">View schedule</Link></Button>
 +            ) : (
 +            <Button
 +              size="sm"
@@ -6239,7 +6390,7 @@ index f7d7e132e..17a4f2a9d 100644
    });
 
 diff --git a/hooks/use-updates.ts b/hooks/use-updates.ts
-index 8a64365b0..7bbbb9d68 100644
+index 8a64365b0..7c5f23584 100644
 --- a/hooks/use-updates.ts
 +++ b/hooks/use-updates.ts
 @@ -2,6 +2,7 @@
@@ -6250,7 +6401,19 @@ index 8a64365b0..7bbbb9d68 100644
  import type {
    AvailableUpdate,
    AutoUpdateHistoryWithPolicy,
-@@ -35,6 +36,7 @@ export interface UseAvailableUpdatesOptions {
+@@ -19,6 +20,11 @@ export interface AvailableUpdatesResponse {
+
+ export interface RefreshAvailableUpdatesResponse {
+   success: boolean;
++  triggered?: number;
++  skipped?: number;
++  held?: number;
++  catalogUnavailable?: boolean;
++  errors?: number;
+   refreshedCount: number;
+   removedCount: number;
+   updateCount: number;
+@@ -35,6 +41,7 @@ export interface UseAvailableUpdatesOptions {
    criticalOnly?: boolean;
    includeDismissed?: boolean;
    includeUnmanaged?: boolean;
@@ -6258,7 +6421,7 @@ index 8a64365b0..7bbbb9d68 100644
  }
 
  export function buildAvailableUpdatesQueryParams(options: UseAvailableUpdatesOptions = {}): URLSearchParams {
-@@ -44,15 +46,27 @@ export function buildAvailableUpdatesQueryParams(options: UseAvailableUpdatesOpt
+@@ -44,15 +51,27 @@ export function buildAvailableUpdatesQueryParams(options: UseAvailableUpdatesOpt
    if (options.criticalOnly) queryParams.set('critical_only', 'true');
    if (options.includeDismissed) queryParams.set('include_dismissed', 'true');
    if (options.includeUnmanaged) queryParams.set('include_unmanaged', 'true');
@@ -6286,7 +6449,7 @@ index 8a64365b0..7bbbb9d68 100644
    const queryParams = buildAvailableUpdatesQueryParams(options);
    const queryString = queryParams.toString();
  
-@@ -63,11 +77,12 @@ export function useAvailableUpdates(options: UseAvailableUpdatesOptions = {}) {
+@@ -63,11 +82,12 @@ export function useAvailableUpdates(options: UseAvailableUpdatesOptions = {}) {
        options.criticalOnly === true,
        options.includeDismissed === true,
        options.includeUnmanaged === true,
@@ -6300,7 +6463,7 @@ index 8a64365b0..7bbbb9d68 100644
        }
 
        const url = queryString
-@@ -88,7 +103,9 @@ export function useAvailableUpdates(options: UseAvailableUpdatesOptions = {}) {
+@@ -88,7 +108,9 @@ export function useAvailableUpdates(options: UseAvailableUpdatesOptions = {}) {
      },
      enabled: isAuthenticated,
      staleTime: 1000 * 60, // 1 minute
@@ -6311,7 +6474,26 @@ index 8a64365b0..7bbbb9d68 100644
    });
  }
  
-@@ -124,8 +141,11 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {})
+@@ -99,8 +121,8 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {})
+   const { getAccessToken } = useMicrosoftAuth();
+   const queryClient = useQueryClient();
+
+-  const mutation = useMutation<RefreshAvailableUpdatesResponse, Error, void>({
+-    mutationFn: async () => {
++  const mutation = useMutation<RefreshAvailableUpdatesResponse, Error, { runAutomaticUpdates: boolean } | void>({
++    mutationFn: async (choice) => {
+       const token = await getAccessToken();
+       if (!token) {
+         throw new Error('Not authenticated');
+@@ -114,6 +136,7 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {})
+         },
+         body: JSON.stringify({
+           tenant_id: options.tenantId || undefined,
++          runAutomaticUpdates: choice?.runAutomaticUpdates === true,
+         }),
+       });
+
+@@ -124,21 +147,27 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {})
 
        return response.json();
      },
@@ -6325,7 +6507,12 @@ index 8a64365b0..7bbbb9d68 100644
      },
    });
 
-@@ -137,8 +157,10 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {})
+   return {
+     refreshUpdates: mutation.mutateAsync,
+     isRefreshing: mutation.isPending,
++    catalogUnavailable: mutation.data?.catalogUnavailable === true,
+     error: mutation.error,
+   };
  }
 
  export interface UseAutoUpdateHistoryOptions {
@@ -6336,7 +6523,7 @@ index 8a64365b0..7bbbb9d68 100644
    status?: string;
    limit?: number;
  }
-@@ -152,6 +174,7 @@ export function buildAutoUpdateHistoryQueryParams(
+@@ -152,6 +181,7 @@ export function buildAutoUpdateHistoryQueryParams(
 
    if (options.tenantId) queryParams.set('tenant_id', options.tenantId);
    if (options.wingetId) queryParams.set('winget_id', options.wingetId);
@@ -6344,7 +6531,7 @@ index 8a64365b0..7bbbb9d68 100644
    if (options.status) queryParams.set('status', options.status);
    queryParams.set('limit', limit.toString());
    queryParams.set('offset', offset.toString());
-@@ -177,14 +200,15 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
+@@ -177,14 +207,15 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
        'autoUpdateHistory',
        options.tenantId || null,
        options.wingetId || null,
@@ -6362,7 +6549,7 @@ index 8a64365b0..7bbbb9d68 100644
        }
 
        const queryParams = buildAutoUpdateHistoryQueryParams(
-@@ -195,6 +219,7 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
+@@ -195,6 +226,7 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
 
        const url = `/api/updates/history?${queryParams.toString()}`;
        const response = await fetch(url, {
@@ -6370,7 +6557,7 @@ index 8a64365b0..7bbbb9d68 100644
          headers: {
            Authorization: `Bearer ${token}`,
          },
-@@ -213,7 +238,7 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
+@@ -213,7 +245,7 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
        }
        return allPages.length * limit;
      },
@@ -6379,7 +6566,7 @@ index 8a64365b0..7bbbb9d68 100644
      staleTime: 1000 * 60, // 1 minute
    });
 
-@@ -237,9 +262,10 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
+@@ -237,9 +269,10 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
    };
  }
 
@@ -6393,7 +6580,7 @@ index 8a64365b0..7bbbb9d68 100644
  export function useTriggerUpdate() {
    const { getAccessToken } = useMicrosoftAuth();
    const queryClient = useQueryClient();
-@@ -258,32 +284,16 @@ export function useTriggerUpdate() {
+@@ -258,32 +291,16 @@ export function useTriggerUpdate() {
            Authorization: `Bearer ${token}`,
          },
          body: JSON.stringify(request),
@@ -6436,7 +6623,7 @@ index 8a64365b0..7bbbb9d68 100644
        return parsed as TriggerUpdateResponse;
      },
      onSuccess: () => {
-@@ -401,14 +411,14 @@ export function useDismissUpdates() {
+@@ -401,14 +418,14 @@ export function useDismissUpdates() {
   * Hook to fetch all policies
   */
  export function useUpdatePolicies(tenantId?: string) {
@@ -6486,7 +6673,7 @@ index 000000000..e9171e045
 +  return { ...query, action };
 +}
 diff --git a/lib/auto-update/__tests__/sqlite.test.ts b/lib/auto-update/__tests__/sqlite.test.ts
-index eebc25b5e..0fddc415f 100644
+index eebc25b5e..bed5221d4 100644
 --- a/lib/auto-update/__tests__/sqlite.test.ts
 +++ b/lib/auto-update/__tests__/sqlite.test.ts
 @@ -1,3 +1,6 @@
@@ -6528,7 +6715,7 @@ index eebc25b5e..0fddc415f 100644
  async function seedDeployment(db: Awaited<ReturnType<typeof load>>['db'], withPrior = true) {
    const policy = await db.updatePolicies.upsert({
      user_id: 'u1',
-@@ -110,6 +131,18 @@ async function seedDeployment(db: Awaited<ReturnType<typeof load>>['db'], withPr
+@@ -110,6 +131,25 @@ async function seedDeployment(db: Awaited<ReturnType<typeof load>>['db'], withPr
  }
  
  describe('sqlite auto-update check', () => {
@@ -6539,7 +6726,14 @@ index eebc25b5e..0fddc415f 100644
 +    await db.uploadHistory.create({ id: 'foreign-history', user_id: 'participant-03', winget_id: 'Vendor.App', version: '1.0.0', display_name: 'Example app', intune_app_id: 'foreign-app', intune_tenant_id: 'foreign-tenant' });
 +    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
 +    getLatestInstallerInfoMock.mockResolvedValue(installerResolution());
-+    expect(await runSqliteUpdateCheck(db, { userId, tenantId: 't1' })).toMatchObject({ triggered: 1 });
++    const existingAppIds = vi.fn(async (_tenant: string) => new Set(['app-1', 'foreign-app']));
++    const scope = { userId, tenantId: 't1', existingAppIds };
++    expect(await runSqliteUpdateCheck(db, { ...scope, runAutomaticUpdates: false })).toMatchObject({ available: 1, triggered: 0 });
++    expect(await db.updateCheckResults.list('u1', {})).toHaveLength(1);
++    expect(await db.jobs.getByTenantId('t1')).toEqual([]);
++    expect(getLatestInstallerInfoMock).not.toHaveBeenCalled();
++    expect(await runSqliteUpdateCheck(db, { ...scope, runAutomaticUpdates: true })).toMatchObject({ triggered: 1 });
++    expect(existingAppIds.mock.calls).toEqual([['t1'], ['t1']]);
 +    expect(await db.jobs.getByTenantId('t1')).toHaveLength(1);
 +    expect(await db.jobs.getByTenantId('foreign-tenant')).toEqual([]);
 +  });
@@ -6547,7 +6741,7 @@ index eebc25b5e..0fddc415f 100644
    const versionRules = (version: string): DetectionRule[] => [{
      type: 'registry', keyPath: `HKEY_LOCAL_MACHINE\\${DEFAULT_REGISTRY_MARKER_PATH}\\Vendor_App`,
      valueName: 'Version', check32BitOn64System: false,
-@@ -351,6 +384,26 @@ describe('sqlite auto-update check', () => {
+@@ -351,6 +391,26 @@ describe('sqlite auto-update check', () => {
      expect(await db.updateCheckResults.list('u2', { includeDismissed: true })).toHaveLength(1);
    });
  
@@ -6574,7 +6768,7 @@ index eebc25b5e..0fddc415f 100644
    it('records nothing when every deployed app is up to date', async () => {
      const { db, runSqliteUpdateCheck } = await load();
      await seedDeployment(db);
-@@ -428,3 +481,309 @@ it.each(['minor', 'major'] as const)('SQLite scope %s holds before history, jobs
+@@ -428,3 +488,309 @@ it.each(['minor', 'major'] as const)('SQLite scope %s holds before history, jobs
    expect(history).not.toHaveBeenCalled();
    expect(acquireGraphTokenMock).not.toHaveBeenCalled();
  });
@@ -6909,7 +7103,7 @@ index a266e0d18..24fde1240 100644
    const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
  
 diff --git a/lib/auto-update/sqlite.ts b/lib/auto-update/sqlite.ts
-index 9db764f3e..5286df56e 100644
+index 9db764f3e..c77f7f587 100644
 --- a/lib/auto-update/sqlite.ts
 +++ b/lib/auto-update/sqlite.ts
 @@ -18,6 +18,11 @@
@@ -7080,7 +7274,12 @@ index 9db764f3e..5286df56e 100644
          updated_at: now,
        });
  
-@@ -327,23 +405,64 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
+@@ -323,27 +401,71 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
+
+ /**
+  * Compare every recorded deployment with the catalog latest version, store the
+- * results, and trigger enabled auto_update policies.
++ * results, and optionally trigger enabled auto_update policies.
   */
  export async function runSqliteUpdateCheck(
    db: DatabaseAdapter,
@@ -7090,6 +7289,8 @@ index 9db764f3e..5286df56e 100644
 +    // HRM patch 0049: check every user's apps in this tenant (App updates' Refresh), so a teammate's
 +    // stale row is cleaned too. Explicit tenant scope also shares automatic starts.
 +    tenantId?: string;
++    // Scheduled checks run policies by default. Manual checks pass the caller's explicit choice.
++    runAutomaticUpdates?: boolean;
 +    now?: Date;
 +    // HRM patch 0020: also look for new GitHub releases of custom apps
 +    customReleases?: { store: CustomReleaseStore; fetchImpl?: typeof fetch };
@@ -7098,7 +7299,9 @@ index 9db764f3e..5286df56e 100644
 +  }
  ): Promise<SqliteUpdateCheckSummary> {
    const catalog = getCatalogSource();
-   const deployments = await db.uploadHistory.listAll(2000);
+-  const deployments = await db.uploadHistory.listAll(2000);
++  const deployments = (await db.uploadHistory.listAll(2000))
++    .filter(d => !options?.tenantId || d.intune_tenant_id === options.tenantId);
    const now = options?.now ?? new Date();
    const nowIso = now.toISOString();
  
@@ -7152,7 +7355,7 @@ index 9db764f3e..5286df56e 100644
    const latestVersionByWinget = new Map(apps.map((app) => [app.winget_id, app.latest_version]));
  
    const keepByScope = new Map<string, Array<{ wingetId: string; intuneAppId: string }>>();
-@@ -356,9 +475,14 @@ export async function runSqliteUpdateCheck(
+@@ -356,9 +478,14 @@ export async function runSqliteUpdateCheck(
    for (const policy of policies) {
      // A user-scoped check (the on-demand refresh) must never clean another
      // user's scopes, so only their own policies seed the cleanup set.
@@ -7168,7 +7371,7 @@ index 9db764f3e..5286df56e 100644
  
    for (const deployment of newest.values()) {
      const tenantId = deployment.intune_tenant_id ?? '';
-@@ -366,7 +490,14 @@ export async function runSqliteUpdateCheck(
+@@ -366,7 +493,14 @@ export async function runSqliteUpdateCheck(
      allScopes.add(scopeKey);
  
      const latestVersion = latestVersionByWinget.get(deployment.winget_id);
@@ -7184,7 +7387,7 @@ index 9db764f3e..5286df56e 100644
      if (compareVersions(deployment.version, latestVersion) >= 0) continue;
  
      await db.updateCheckResults.upsert({
-@@ -389,6 +520,66 @@ export async function runSqliteUpdateCheck(
+@@ -389,6 +523,66 @@ export async function runSqliteUpdateCheck(
      keepByScope.set(scopeKey, keep);
    }
  
@@ -7251,15 +7454,17 @@ index 9db764f3e..5286df56e 100644
    // Clean every known scope. A scope whose apps are all up to date gets an empty
    // keep list, so its previously detected updates are removed.
    for (const scopeKey of allScopes) {
-@@ -396,12 +587,34 @@ export async function runSqliteUpdateCheck(
+@@ -396,12 +590,36 @@ export async function runSqliteUpdateCheck(
      await db.updateCheckResults.deleteMissing(userId, tenantId, keepByScope.get(scopeKey) ?? []);
    }
  
-+  const started = await triggerDueAutoUpdates(db, policies, latestVersionByWinget, isGoneFromIntune, {
-+    userId: options?.tenantId ? undefined : options?.userId,
-+    tenants: options?.tenantId ? new Set([options.tenantId]) : undefined,
-+    now,
-+  });
++  const started = options?.runAutomaticUpdates === false
++    ? { triggered: 0, skipped: 0, errors: 0, held: 0 }
++    : await triggerDueAutoUpdates(db, policies, latestVersionByWinget, isGoneFromIntune, {
++        userId: options?.tenantId ? undefined : options?.userId,
++        tenants: options?.tenantId ? new Set([options.tenantId]) : undefined,
++        now,
++      });
 +  return { available, ...started, ...(catalogUnavailable ? { catalogUnavailable: true as const } : {}) };
 +}
 +
@@ -7286,7 +7491,7 @@ index 9db764f3e..5286df56e 100644
      if (!canAutoUpdate(policy)) continue;
  
      const latestVersion = latestVersionByWinget.get(policy.winget_id);
-@@ -409,14 +622,25 @@ export async function runSqliteUpdateCheck(
+@@ -409,14 +627,25 @@ export async function runSqliteUpdateCheck(
      if (policy.last_auto_update_version === latestVersion) continue;
      if (shouldSkipUpdate(policy, latestVersion)) continue;
  
@@ -7313,7 +7518,7 @@ index 9db764f3e..5286df56e 100644
  
      const config = policy.deployment_config as DeploymentConfig | null;
      const resolution = await getLatestInstallerInfo(
-@@ -429,6 +653,13 @@ export async function runSqliteUpdateCheck(
+@@ -429,6 +658,13 @@ export async function runSqliteUpdateCheck(
        skipped += 1;
        continue;
      }
@@ -7327,7 +7532,7 @@ index 9db764f3e..5286df56e 100644
  
      const result = await triggerSqliteAutoUpdate(db, policy, {
        sourceType: resolution.info.sourceType,
-@@ -450,13 +681,60 @@ export async function runSqliteUpdateCheck(
+@@ -450,13 +686,60 @@ export async function runSqliteUpdateCheck(
        installerSuccessCodes: resolution.info.installerSuccessCodes,
      });
  
@@ -8579,7 +8784,7 @@ index 000000000..8672cd10f
 +}
 diff --git a/lib/hrm/manual-update-review.ts b/lib/hrm/manual-update-review.ts
 new file mode 100644
-index 000000000..3bf153133
+index 000000000..461f033ec
 --- /dev/null
 +++ b/lib/hrm/manual-update-review.ts
 @@ -0,0 +1,232 @@
@@ -8679,7 +8884,7 @@ index 000000000..3bf153133
 +  let config = policy?.deployment_config as DeploymentConfig | undefined;
 +  if (!config || !policy?.original_upload_history_id) {
 +    const built = await buildDeploymentConfigFromAdapter(db, { userId: user.userId, tenantId: user.tenantId, wingetId: req.winget_id, latestVersion: detected.latest_version });
-+    if (built.status !== 'ok') throw new Error('Saved settings are unavailable. Review this app in Apps.');
++    if (built.status !== 'ok') throw new Error('Saved settings are unavailable. Review this app in Intune apps.');
 +    config = built.deploymentConfig;
 +  }
 +  if (config.psadtConfig?.customDetection) throw new Error('This update uses custom detection. Deploy the new version from App catalog with reviewed detection rules.');
@@ -9303,10 +9508,10 @@ index 000000000..0fa3a8215
 +}
 diff --git a/lib/hrm/update-schedule-store.ts b/lib/hrm/update-schedule-store.ts
 new file mode 100644
-index 000000000..8af519530
+index 000000000..71a16dd19
 --- /dev/null
 +++ b/lib/hrm/update-schedule-store.ts
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,54 @@
 +import type Database from 'better-sqlite3';
 +import { DEFAULT_SCHEDULE, marylandTime, type UpdateBlackout, type UpdateSchedule } from './update-window';
 +
@@ -9351,6 +9556,10 @@ index 000000000..8af519530
 +          .run(id, tenant, b.startsOn, b.endsOn, b.label.trim(), new Date().toISOString());
 +      }).immediate();
 +      return { id, startsOn: b.startsOn, endsOn: b.endsOn, label: b.label.trim() };
++    },
++    blackout(tenant: string, id: string) {
++      return getDb().prepare('SELECT id, starts_on AS startsOn, ends_on AS endsOn, label FROM hrm_update_blackouts WHERE tenant_id = ? AND id = ?')
++        .get(tenant, id) as UpdateBlackout | undefined;
 +    },
 +    removeBlackout(tenant: string, id: string) {
 +      return getDb().prepare('DELETE FROM hrm_update_blackouts WHERE tenant_id = ? AND id = ?').run(tenant, id).changes === 1;

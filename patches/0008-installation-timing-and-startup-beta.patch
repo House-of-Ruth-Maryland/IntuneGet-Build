@@ -1,3 +1,41 @@
+diff --git a/lib/qa/psadt-packager-contract.test.ts b/lib/qa/psadt-packager-contract.test.ts
+index 625a39f23..d9a1b54db 100644
+--- a/lib/qa/psadt-packager-contract.test.ts
++++ b/lib/qa/psadt-packager-contract.test.ts
+@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
+ import { describe, expect, it } from 'vitest';
+ import { APPLICATION_PACKAGING_ADAPTERS, applyApplicationPackagingAdapter, resolveApplicationUninstallCommand } from '@/lib/packaging-adapters';
+ import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
++import { applyInstallationPolicy } from '@/lib/hrm/installation-policy';
+ import { generateUninstallCommand } from '@/lib/detection-rules';
+ import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
+ import { buildCuratedCartItem, curatedWorkflowInput } from '@/lib/curated-catalog/package';
+@@ -311,13 +312,23 @@ const packagerPath = resolve(
+   '.github/scripts/Create-PSADTPackage.ps1'
+ );
+
+-const canRunWindowsPowerShellPackager =
+-  process.platform === 'win32' &&
++const canRunPowerShellPackager =
+   spawnSync('pwsh', [
+     '-NoProfile',
+     '-Command',
+     '$PSVersionTable.PSVersion.ToString()',
+   ]).status === 0;
++const canRunWindowsPowerShellPackager = process.platform === 'win32' && canRunPowerShellPackager;
++
++it.runIf(canRunPowerShellPackager)('generates the automatic day-only postponement policy without a count or stale deadline', () => {
++  const policy = applyInstallationPolicy({
++    ...DEFAULT_PSADT_CONFIG, deferDeadline: '2025-01-01', deferTimes: 1,
++    processesToClose: [{ name: 'Example', description: 'Example' }],
++  }, { mode: 'prompt', days: 3 });
++  const script = generateRegistryUninstallPackage('inno', 'Postponement Fixture', [], policy);
++  expect(script).toMatch(/Show-ADTInstallationWelcome[^\n]*-AllowDeferCloseProcesses[^\n]*-DeferDays 3\b/);
++  expect(script).not.toMatch(/-DeferTimes|-DeferDeadline/);
++});
+
+ type ManagedWaitScenario = 'normal' | 'delayed' | 'hung' | 'exited' | 'fault';
+
 diff --git a/.github/scripts/Create-PSADTPackage.ps1 b/.github/scripts/Create-PSADTPackage.ps1
 index 870d8381d..6acd97f4a 100644
 --- a/.github/scripts/Create-PSADTPackage.ps1
@@ -642,10 +680,10 @@ index 000000000..f1a20ba1c
 +export const POST = (request: NextRequest) => handle(request, true);
 diff --git a/app/api/hrm/installation-policy/route.test.ts b/app/api/hrm/installation-policy/route.test.ts
 new file mode 100644
-index 000000000..02bdfd13d
+index 000000000..1fa547670
 --- /dev/null
 +++ b/app/api/hrm/installation-policy/route.test.ts
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,76 @@
 +import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 +import type { DeploymentConfig } from '@/types/update-policies';
 +import { NextRequest } from 'next/server';
@@ -656,7 +694,7 @@ index 000000000..02bdfd13d
 +vi.mock('@/lib/db', () => ({ isSqliteMode: () => true }));
 +vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fixture-only' }));
 +vi.mock('@/lib/hrm/pilot-graph', () => ({ pilotGraph: () => ({ group: state.group }) }));
-+import { closeSqliteDb, sqliteDb } from '@/lib/db/sqlite';
++import { closeSqliteDb, sqliteConfigurationHistory, sqliteDb } from '@/lib/db/sqlite';
 +import { GET, POST } from './route';
 +const request = (body?: unknown) => new NextRequest('http://localhost/api/hrm/installation-policy', { method: body ? 'POST' : 'GET', ...(body ? { body: JSON.stringify(body) } : {}) });
 +beforeEach(() => { vi.stubEnv('HRM_STARTUP_PILOT_CAPABILITY','natural-boot-v1'); closeSqliteDb(); state.auth = true; state.tenant = 'one'; state.group.mockReset().mockResolvedValue({ id: '33333333-3333-4333-8333-333333333333', name: 'Verified pilot group' }); });
@@ -716,14 +754,18 @@ index 000000000..02bdfd13d
 +  const response = await POST(restartRequest());
 +  expect(response.status).toBe(200);
 +  expect((await response.json()).exceptions[0].restartPilot).toEqual({ groupId: '33333333-3333-4333-8333-333333333333', groupName: 'Verified pilot group' });
++  const changes = sqliteConfigurationHistory.recent('one');
++  expect(changes).toHaveLength(1);
++  expect(changes[0].summary).toContain('Verified pilot group');
++  expect(changes[0].summary).not.toContain('Untrusted client name');
 +  expect(await sqliteDb.jobs.getByTenantId('one', 100)).toHaveLength(0);
 +});
 diff --git a/app/api/hrm/installation-policy/route.ts b/app/api/hrm/installation-policy/route.ts
 new file mode 100644
-index 000000000..a6a5cbbff
+index 000000000..67b0a4a00
 --- /dev/null
 +++ b/app/api/hrm/installation-policy/route.ts
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,86 @@
 +import type { AppUpdatePolicy } from '@/types/update-policies';
 +import {startupPilotValidated} from '@/lib/hrm/packaging-capabilities';
 +import { restartPilotProblem } from '@/lib/hrm/startup-pilot';
@@ -735,7 +777,14 @@ index 000000000..a6a5cbbff
 +import { getFeatureFlags } from '@/lib/features';
 +import { isGitHubActionsConfigured } from '@/lib/github-actions';
 +import { isSqliteMode } from '@/lib/db';
-+import { installationPolicyError, type InstallationPolicy } from '@/lib/hrm/installation-policy';
++import { installationPolicyError, installationPolicySummary, type InstallationPolicy } from '@/lib/hrm/installation-policy';
++
++function policyText(policy: InstallationPolicy | null) {
++  if (!policy) return 'Use organization default';
++  const pilot = policy.restartPilot;
++  return installationPolicySummary(policy) + (pilot ? ` (${pilot.groupName}, ${pilot.groupId})` : '');
++}
++
 +const reply = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
 +async function view(tenant: string, userId: string) {
 +  const { sqliteInstallationPolicies: store } = await import('@/lib/db/sqlite');
@@ -756,15 +805,20 @@ index 000000000..a6a5cbbff
 +  if (!isSqliteMode()) return reply({ error: 'Installation policies need this server’s SQLite mode.' }, 409);
 +  const body = await request.json().catch(() => null);
 +  if (!body || !['save', 'inherit'].includes(body.action) || typeof body.appId !== 'string' || body.appId.length > 256) return reply({ error: 'Choose the shared policy or an auto-update app.' }, 400);
-+  const { sqliteDb, sqliteInstallationPolicies: store } = await import('@/lib/db/sqlite');
++  const { sqliteDb, sqliteInstallationPolicies: store, sqliteConfigurationHistory: history } = await import('@/lib/db/sqlite');
 +  // A signed-in tenant may only change its own apps. Never trust a supplied tenant id.
 +  if (body.appId) {
 +    const policies = await sqliteDb.updatePolicies.list(user.userId, user.tenantId);
-+    if (!policies.some(p => p.winget_id.toLowerCase() === body.appId.toLowerCase() && p.policy_type === 'auto_update')) return reply({ error: 'Choose an app with auto-update enabled for your account.' }, 404);
++    if (!policies.some(p => p.winget_id.toLowerCase() === body.appId.toLowerCase() && p.policy_type === 'auto_update')) return reply({ error: 'Choose an app with automatic updates in this organization.' }, 404);
 +  }
 +  if (body.action === 'inherit') {
 +    if (!body.appId) return reply({ error: 'Only an app exception can be removed.' }, 400);
-+    store.remove(user.tenantId, body.appId);
++    history.change(user, () => {
++      const previous = store.exception(user.tenantId, body.appId);
++      if (!previous) return null;
++      store.remove(user.tenantId, body.appId);
++      return `Removed installation override for ${body.appId}: ${policyText(previous)} → Use organization default`;
++    });
 +  } else {
 +    const problem = installationPolicyError(body.policy);
 +    if (problem) return reply({ error: problem }, 400);
@@ -775,7 +829,7 @@ index 000000000..a6a5cbbff
 +      if (getFeatureFlags().localPackager || !isGitHubActionsConfigured()) return reply({ error: 'Restart Beta pilots require configured GitHub packaging mode.' }, 409);
 +      if (!body.appId) return reply({ error: 'Install after next restart · Beta is available only as an app exception for pilot testing.' }, 400);
 +      const policy = (await sqliteDb.updatePolicies.list(user.userId, user.tenantId)).find(p => p.winget_id.toLowerCase() === body.appId.toLowerCase());
-+      const problem = policy ? await restartPilotProblem(policy) : 'Choose an app with auto-update enabled for your account.';
++      const problem = policy ? await restartPilotProblem(policy) : 'Choose an app with automatic updates in this organization.';
 +      if (problem) return reply({ error: problem }, 400);
 +      const groupId = body.policy.restartPilot?.groupId;
 +      if (typeof groupId !== 'string' || !GUID.test(groupId)) return reply({ error: 'Choose an explicit pilot security group before saving the restart Beta.' }, 400);
@@ -784,7 +838,17 @@ index 000000000..a6a5cbbff
 +      try { const group = await pilotGraph(token).group(groupId); restartPilot = { groupId: group.id, groupName: group.name }; }
 +      catch { return reply({ error: 'Could not verify this pilot security group. Search and select it again.' }, 424); }
 +    }
-+    store.save(user.tenantId, body.appId, { mode, days, ...(restartPilot ? { restartPilot } : {}) });
++    history.change(user, () => {
++      const previous = body.appId ? store.exception(user.tenantId, body.appId) : store.shared(user.tenantId);
++      const next = { mode, days, ...(restartPilot ? { restartPilot } : {}) };
++      const before = policyText(previous);
++      const after = policyText(next);
++      if (before === after && previous?.days === days) return null;
++      store.save(user.tenantId, body.appId, next);
++      const target = body.appId ? `Installation override for ${body.appId}` : 'Organization installation default';
++      if (before === after) return `${target}: saved postponement days changed from ${previous?.days} to ${days}`;
++      return `${target}: ${before} → ${after}`;
++    });
 +  }
 +  return reply(await view(user.tenantId, user.userId));
 +}
@@ -911,10 +975,10 @@ index 65d4eb237..a270eb485 100644
        expect(query.get('status')).toBe('eq.deployed');
 diff --git a/components/hrm/AppTimingPanel.test.ts b/components/hrm/AppTimingPanel.test.ts
 new file mode 100644
-index 000000000..84b026d80
+index 000000000..1e97b01ff
 --- /dev/null
 +++ b/components/hrm/AppTimingPanel.test.ts
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,145 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -950,6 +1014,26 @@ index 000000000..84b026d80
 +    await act(async () => button('Refresh dates').click());
 +    expect(request).toHaveBeenCalledTimes(2);
 +    expect(button('Edit dates')).toBeDefined();
++  } finally { vi.unstubAllGlobals(); }
++});
++
++it('warns before cancelling a date draft or unloading and clears the guard after discard', async () => {
++  await render();
++  const confirm = vi.fn(() => false);
++  vi.stubGlobal('confirm', confirm);
++  const unload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
++  try {
++    expect(unload()).toBe(true);
++    const grace = document.querySelector<HTMLInputElement>('[aria-label="Restart grace period"]')!;
++    await act(async () => grace.click());
++    await act(async () => button('Cancel').click());
++    expect(confirm).toHaveBeenCalledOnce();
++    expect(grace.checked).toBe(true);
++    expect(unload()).toBe(false);
++    confirm.mockReturnValue(true);
++    await act(async () => button('Cancel').click());
++    expect(button('Edit dates')).toBeDefined();
++    expect(unload()).toBe(true);
 +  } finally { vi.unstubAllGlobals(); }
 +});
 +
@@ -1037,16 +1121,17 @@ index 000000000..84b026d80
 +  expect(text).not.toContain('Install results');
 +  // The panel says where the two things it does not change are set.
 +  expect(text).toContain("Who gets it: use Edit groups in the app workspace.");
-+  expect(node.querySelector('a[href="/dashboard/inventory/app"]')!.textContent).toBe('app workspace');
-+  expect(node.querySelector('a[href="/dashboard/updates"]')!.textContent).toBe('App updates');
++  expect(node.querySelector('a[href="/dashboard/inventory/app#current-copy"]')!.textContent).toBe('app workspace');
++  expect(node.querySelector('a[href="/dashboard/inventory/app#next-rollout"]')!.textContent).toBe('Updates for this app');
 +});
 diff --git a/components/hrm/AppTimingPanel.tsx b/components/hrm/AppTimingPanel.tsx
 new file mode 100644
-index 000000000..675152d4c
+index 000000000..4d6b5823a
 --- /dev/null
 +++ b/components/hrm/AppTimingPanel.tsx
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,202 @@
 +'use client';
++import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 +import { useEffect, useRef, useState } from 'react';
 +import { useQueryClient } from '@tanstack/react-query';
 +import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
@@ -1168,13 +1253,14 @@ index 000000000..675152d4c
 +  const live = row?.installTimeSettings;
 +  const unchanged = !!row && JSON.stringify(draft) === JSON.stringify({ installTimeSettings: row.installTimeSettings, restartSettings: row.restartSettings });
 +  const dirty = editing && !unchanged;
++  useUnsavedChanges(dirty);
 +  useEffect(() => {
 +    onDirtyChange?.(dirty);
 +    return () => onDirtyChange?.(false);
 +  }, [dirty, onDirtyChange]);
 +  const links = <dl className="mt-3 space-y-1 text-sm text-text-secondary">
-+    <div><dt className="inline font-medium text-text-primary">Who gets it: </dt><dd className="inline">use Edit groups in the <Link href={appWorkspaceUrl(appId)} className="text-accent-cyan hover:underline">app workspace</Link>.</dd></div>
-+    <div><dt className="inline font-medium text-text-primary">Future updates: </dt><dd className="inline">set in <Link href="/dashboard/updates" className="text-accent-cyan hover:underline">App updates</Link>.</dd></div>
++    <div><dt className="inline font-medium text-text-primary">Who gets it: </dt><dd className="inline">use Edit groups in the <Link href={`${appWorkspaceUrl(appId)}#current-copy`} className="text-accent-cyan hover:underline">app workspace</Link>.</dd></div>
++    <div><dt className="inline font-medium text-text-primary">Future updates: </dt><dd className="inline">see <Link href={`${appWorkspaceUrl(appId)}#next-rollout`} className="text-accent-cyan hover:underline">Updates for this app</Link>.</dd></div>
 +  </dl>;
 +
 +  return <section className="space-y-3 break-words" aria-label={INSTALL_DATES}>
@@ -1215,7 +1301,7 @@ index 000000000..675152d4c
 +      <div className="sticky bottom-0 space-y-2 border-t border-overlay/10 bg-bg-surface py-3">
 +        {problem && <p role="alert" className="text-sm font-medium text-status-error">{problem}</p>}
 +        <div className="flex flex-wrap justify-end gap-3">
-+        <Button variant="outline" disabled={busy} onClick={() => { choose(row); setEditing(false); }}>Cancel</Button>
++        <Button variant="outline" disabled={busy} onClick={() => { if (!dirty || discardDates()) { choose(row); setEditing(false); } }}>Cancel</Button>
 +        <Button disabled={busy || !!problem || unchanged} onClick={async () => {
 +          onSavingChange?.(true);
 +          setBusy(true); setError(''); setSaved(false);
@@ -1248,16 +1334,16 @@ index 000000000..675152d4c
 +}
 diff --git a/components/hrm/AppWorkspace.test.ts b/components/hrm/AppWorkspace.test.ts
 new file mode 100644
-index 000000000..49dce981a
+index 000000000..8bdaf66f0
 --- /dev/null
 +++ b/components/hrm/AppWorkspace.test.ts
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,247 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot } from 'react-dom/client';
 +import { afterEach, expect, it, vi } from 'vitest';
 +
-+vi.mock('next/navigation', () => ({ useRouter: () => ({}) }));
++vi.mock('next/navigation', () => ({ useRouter: () => ({}), useSearchParams: () => null }));
 +vi.mock('@/components/inventory/InventoryAppDetails', () => ({ InventoryAppDetails: () => null }));
 +
 +const state = vi.hoisted(() => ({
@@ -1288,7 +1374,10 @@ index 000000000..49dce981a
 +    },
 +  }),
 +}));
-+vi.mock('@/hooks/useAppInsights', () => ({ useAppInsights: () => ({ data: { appId: 'one', family: 'Vendor.App', latestAttempt: state.attempt, snapshot: { appId: 'one', wingetId: 'Vendor.App' } } }) }));
++vi.mock('@/hooks/useAppInsights', () => ({ useAppInsights: () => ({ data: { appId: 'one', family: 'Vendor.App', activity: [{ appId: 'old' }], latestAttempt: state.attempt, snapshot: { appId: 'one', wingetId: 'Vendor.App' } } }) }));
++vi.mock('@/hooks/usePreviousCopies', () => ({ usePreviousCopies: () => ({ data: new Map(['old', 'unrelated'].map(appId => [appId, { appId, version: '0.9' }])) }) }));
++vi.mock('./RollbackPanel', () => ({ RollbackPanel: () => 'Go back to previous version' }));
++vi.mock('./RetirePanel', () => ({ RetirePanel: () => 'Retire app' }));
 +vi.mock('@/hooks/use-deployed-config', () => ({ useDeployedConfig: () => ({ deployedConfig: { psadtConfig: { deployMode: 'Silent', allowDefer: state.defer, deferTimes: 3 } } }) }));
 +vi.mock('@/hooks/use-updates', () => ({
 +  useUpdatePolicies: () => ({
@@ -1314,7 +1403,7 @@ index 000000000..49dce981a
 +vi.mock('./AppGroupsLine', () => ({ AppGroupsLine: () => createElement('div', null, 'Groups') }));
 +vi.mock('@/hooks/useInstallStatus', () => ({ useInstallStatus: () => ({ data: { installed: 10, failed: 0, pending: 0, notInstalled: 0, notApplicable: 0, other: 0, checkedAt: '2026-01-01T00:00:00Z', topErrors: [] } }), useCheckInstallsNow: () => ({ canCheck: false, check: {} }) }));
 +vi.mock('./PreviousCopy', () => ({ PreviousCopyNote: () => null }));
-+vi.mock('./AppInsights', () => ({ AppActivityTimeline: () => null }));
++vi.mock('./AppInsights', () => ({ AppActivityTimeline: () => 'App activity' }));
 +vi.mock('@/hooks/useUpdateSchedule', () => ({ useUpdateSchedule: () => ({ data: { schedule: { paused: false }, window: { open: true } } }) }));
 +vi.mock('@/hooks/usePilots', () => ({ usePilots: () => ({ data: { supported: true, pilots: state.pilots } }) }));
 +
@@ -1324,6 +1413,7 @@ index 000000000..49dce981a
 +
 +afterEach(() => {
 +  document.body.innerHTML = '';
++  window.history.replaceState(null, '', '/');
 +  state.otherTenant = false;
 +  state.policyTenant = 'own';
 +  state.policyError = false;
@@ -1334,6 +1424,53 @@ index 000000000..49dce981a
 +  state.pilots = [];
 +  state.updatePolicy.mockClear();
 +  state.refetchPolicies.mockClear();
++});
++
++it('follows legacy links, focuses the selected tab and preserves inventory filters on keyboard navigation', async () => {
++  const inventoryHref = '/dashboard/inventory?q=fixture&focus=one';
++  window.history.replaceState(null, '', '/dashboard/inventory/one?q=fixture&focus=one#current-copy');
++  const node = document.createElement('div'); document.body.append(node); const root = createRoot(node);
++  await act(async () => root.render(createElement(AppWorkspace, { appId: 'one', inventoryHref })));
++  const active = () => node.querySelector('[role="tab"][aria-selected="true"]');
++  const panel = () => node.querySelector('[role="tabpanel"]:not([hidden])');
++  expect(active()?.textContent).toBe('Assignments');
++  expect(document.activeElement).toBe(active());
++  expect(panel()?.textContent).toContain('Edit groups');
++  expect(node.querySelector('nav a')?.getAttribute('href')).toBe(inventoryHref);
++  await act(async () => {
++    window.history.replaceState(null, '', '#next-rollout');
++    window.dispatchEvent(new Event('hashchange'));
++  });
++  expect(active()?.textContent).toBe('Updates');
++  expect(document.activeElement).toBe(active());
++  await act(async () => {
++    window.history.replaceState(null, '', '#other');
++    window.dispatchEvent(new Event('hashchange'));
++  });
++  expect(active()?.textContent).toBe('Updates');
++  for (const tab of ['automation', 'installation']) expect(panel()?.querySelector(`a[href="/dashboard/settings?tab=${tab}"]`)).not.toBeNull();
++  await act(async () => { node.querySelector('[data-workspace-tab="history"]')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' })); });
++  expect(panel()?.textContent).toContain('App activity');
++  expect(window.location.search + window.location.hash).toBe('?q=fixture&focus=one#history');
++  await act(async () => root.unmount());
++});
++
++it('groups lifecycle actions and only links previous copies from this app’s history', async () => {
++  const node = document.createElement('div'); document.body.append(node); const root = createRoot(node);
++  await act(async () => root.render(createElement(AppWorkspace, { appId: 'one' })));
++  expect(node.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Overview');
++  const actions = node.querySelector('details')!;
++  expect(actions.open).toBe(false);
++  expect(actions.querySelector('summary')?.textContent).toBe('More actions');
++  await act(async () => { actions.open = true; actions.dispatchEvent(new Event('toggle')); });
++  expect(actions.textContent).toContain('Go back to previous version');
++  expect(actions.textContent).toContain('Retire app');
++  expect(actions.querySelector('a[href$="/appId/one"]')?.textContent).toContain('Open in Intune');
++  expect(actions.querySelector('a[href="/dashboard/inventory/old"]')).not.toBeNull();
++  expect(actions.querySelector('a[href="/dashboard/inventory/unrelated"]')).toBeNull();
++  await act(async () => { actions.open = false; actions.dispatchEvent(new Event('toggle')); });
++  expect(actions.textContent).toContain('Retire app');
++  await act(async () => root.unmount());
 +});
 +
 +it('does not promise an installation for excluded or uninstall-only groups', async () => {
@@ -1364,7 +1501,7 @@ index 000000000..49dce981a
 +  expect(node.textContent).toContain('Current release');
 +  expect(node.textContent).toContain('Future updates');
 +  expect(node.querySelector('h1')?.textContent).toBe('Fixture app');
-+  const field = (name: string) => [...node.querySelectorAll('dt')].find(dt => dt.textContent === name)!.parentElement!;
++  const field = (name: string) => [...node.querySelectorAll('#current-copy + dl dt, #next-rollout ~ dl dt')].find(dt => dt.textContent === name)!.parentElement!;
 +  expect(field('Who gets it').textContent).toContain('Edit groups');
 +  expect(field('Install dates').textContent).toContain('Install dates');
 +  expect(field('Install dates').textContent).toContain('All staff computers');
@@ -1450,13 +1587,13 @@ index 000000000..49dce981a
 +});
 diff --git a/components/hrm/AppWorkspace.tsx b/components/hrm/AppWorkspace.tsx
 new file mode 100644
-index 000000000..220cfc14f
+index 000000000..f4f5fa977
 --- /dev/null
 +++ b/components/hrm/AppWorkspace.tsx
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,325 @@
 +'use client';
 +import Link from 'next/link';
-+import { useRouter } from 'next/navigation';
++import { useRouter, useSearchParams } from 'next/navigation';
 +import { InventoryAppDetails } from '@/components/inventory/InventoryAppDetails';
 +import { useEffect, useState } from 'react';
 +import { toast } from 'sonner';
@@ -1469,11 +1606,12 @@ index 000000000..220cfc14f
 +import { useDeployedConfig } from '@/hooks/use-deployed-config';
 +import { useUpdatePolicies, useUpdatePolicy } from '@/hooks/use-updates';
 +import { useInstallationPolicy } from '@/hooks/useInstallationPolicy';
++import { installationPolicySummary } from '@/lib/hrm/installation-policy';
 +import { useMspOptional } from '@/hooks/useMspOptional';
 +import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
 +import { assignmentTargetLabel } from '@/lib/intune/assignment-group-names';
 +import { installs as isInstallAssignment } from '@/lib/hrm/group-edit';
-+import { audienceDiffers, effectiveInstallationRule, formatRestartBehavior, savedInstallationSummary } from '@/lib/hrm/rollout-workspace';
++import { appWorkspaceUrl, audienceDiffers, effectiveInstallationRule, formatRestartBehavior, savedInstallationSummary } from '@/lib/hrm/rollout-workspace';
 +import { describeAssignments } from '@/lib/hrm/deploy-review';
 +import type { AppUpdatePolicy, AutoUpdateScope, UpdatePolicyType } from '@/types/update-policies';
 +import { LatestAppAttempt } from './LatestAppAttempt';
@@ -1485,10 +1623,30 @@ index 000000000..220cfc14f
 +import { AppActivityTimeline } from './AppInsights';
 +import { InstallationPolicyPanel } from './InstallationPolicyPanel';
 +import { Button } from '@/components/ui/button';
++import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
++import { intuneAppUrl, OPEN_IN_INTUNE } from '@/lib/hrm/intune-link';
++import { usePreviousCopies } from '@/hooks/usePreviousCopies';
++import { RollbackPanel } from './RollbackPanel';
++import { RetirePanel } from './RetirePanel';
 +import { Term } from './Term';
 +
 +import { recentApps, useViewScope } from './SavedViews';
 +const section = 'min-w-0 break-words rounded-xl border border-overlay/10 bg-bg-surface p-4 sm:p-5 space-y-3';
++const tabs = ['Overview', 'Assignments', 'Updates', 'History'];
++
++function PreviousCopies({ appId }: { appId: string }) {
++  const copies = usePreviousCopies();
++  const insights = useAppInsights(appId);
++  if (copies.error || insights.error) return <p role="alert">Could not load previous copies.</p>;
++  if (copies.isLoading || insights.isLoading) return <p role="status">Loading previous copies…</p>;
++  // Cleanup records are tenant-wide. Only link copies confirmed by this family's activity.
++  const ids = new Set(insights.data?.activity?.map(event => event.appId?.toLowerCase()));
++  const matches = [...(copies.data?.values() ?? [])].filter(copy => ids.has(copy.appId.toLowerCase()) && copy.appId.toLowerCase() !== appId.toLowerCase());
++  return matches.length ? <ul className="space-y-2">{matches.map(copy => <li key={copy.appId}>
++    <Link className="text-accent-cyan hover:underline" href={appWorkspaceUrl(copy.appId)}>Version {copy.version}</Link>
++    <PreviousCopyNote appId={copy.appId} />
++  </li>)}</ul> : <p>No previous copies found in recent activity.</p>;
++}
 +
 +export function AppWorkspace({ appId, inventoryHref = '/dashboard/inventory' }: { appId: string; inventoryHref?: string }) {
 +  const details = useAppDetails(appId);
@@ -1504,6 +1662,29 @@ index 000000000..220cfc14f
 +  const icon = useInventoryIcon(appId, Boolean(app));
 +  const [iconFailed, setIconFailed] = useState(false);
 +  const [detailsOpen, setDetailsOpen] = useState(false);
++  const [actionsLoaded, setActionsLoaded] = useState(false);
++  const [tab, setTab] = useState('overview');
++  const params = useSearchParams();
++  useEffect(() => {
++    function followLink() {
++      const hash = window.location.hash.slice(1);
++      const target = hash === 'current-copy' ? 'assignments' : hash === 'next-rollout' ? 'updates' : hash;
++      if (!tabs.some(label => label.toLowerCase() === target)) {
++        if (!hash) setTab('overview');
++        return;
++      }
++      setTab(target);
++      document.querySelector<HTMLElement>(`[data-workspace-tab="${target}"]`)?.focus();
++    }
++    followLink();
++    window.addEventListener('hashchange', followLink);
++    window.addEventListener('popstate', followLink);
++    return () => {
++      window.removeEventListener('hashchange', followLink);
++      window.removeEventListener('popstate', followLink);
++    };
++    // Next router pushes (including the command palette) don't emit hashchange.
++  }, [params, app?.id]);
 +  const router = useRouter();
 +  useEffect(() => setIconFailed(false), [appId, icon.data?.icon?.value]);
 +  const family = ownTenant ? insights.data?.appId === appId ? insights.data.family ?? null : insights.data?.snapshot?.appId === appId ? insights.data.snapshot.wingetId : null : null;
@@ -1539,7 +1720,7 @@ index 000000000..220cfc14f
 +  };
 +
 +  if (details.isLoading) return <p role="status" className="p-6 text-text-secondary">Loading app workspace…</p>;
-+  if (!app || app.id.toLowerCase() !== appId.toLowerCase()) return <section className={section}><h1 className="text-xl font-semibold text-text-primary">App workspace unavailable</h1><p role="alert" className="text-text-secondary">{details.error?.message || 'This copy could not be confirmed.'}</p><Button variant="outline" onClick={() => void details.refetch()}>Try again</Button><Link className="block text-accent-cyan" href={inventoryHref}>Back to Apps</Link></section>;
++  if (!app || app.id.toLowerCase() !== appId.toLowerCase()) return <section className={section}><h1 className="text-xl font-semibold text-text-primary">App workspace unavailable</h1><p role="alert" className="text-text-secondary">{details.error?.message || 'This copy could not be confirmed.'}</p><Button variant="outline" onClick={() => void details.refetch()}>Try again</Button><Link className="block text-accent-cyan" href={inventoryHref}>Back to Intune apps</Link></section>;
 +
 +  const saved = policy?.deployment_config;
 +  const savedGroups = saved?.assignments?.length ? saved.assignments : saved?.assignedGroups?.map(row => ({
@@ -1562,24 +1743,45 @@ index 000000000..220cfc14f
 +
 +  const restart = app.installExperience?.deviceRestartBehavior ? formatRestartBehavior(app.installExperience.deviceRestartBehavior) : 'Not reported';
 +  const behavior = (value: typeof config) => !value ? 'Not reported' : value.installAfterRestartBeta ? 'After next restart · Beta' : value.deployMode === 'Silent' ? 'No toolkit windows' : value.deployMode === 'NonInteractive' ? 'No toolkit questions' : value.allowDefer ? 'Postponement when interactive' : 'Automatic toolkit mode';
-+  const nextSummary = effective?.policy.mode === 'existing' ? behavior(policy?.deployment_config?.psadtConfig ?? null) : effective?.policy.mode === 'restart' ? 'After next restart · Beta' : effective?.policy.mode === 'prompt' ? `Install or Defer · ${effective.policy.days} days` : effective?.policy.mode === 'silent' ? 'Silent' : 'Not reported';
++  const nextSummary = !effective ? 'Not reported' : effective.policy.mode === 'existing'
++    ? behavior(policy?.deployment_config?.psadtConfig ?? null)
++    : installationPolicySummary(effective.policy);
 +  const hasAvailable = installs.some(row => row.intent !== 'required');
 +  const publishStatus = publishing.data?.schedule?.paused ? 'Paused' : publishing.data?.window ? publishing.data.window.open ? 'Publishing allowed now' : 'Outside publishing window' : 'Publishing status unavailable';
 +  const showPilotSection = ownTenant && (appPilots.length > 0 || Boolean(pilots.error));
 +
 +  return <div className="mx-auto max-w-7xl space-y-4">
-+    <nav aria-label="Breadcrumb" className="text-sm"><Link href={inventoryHref} className="text-accent-cyan hover:underline"><span aria-hidden="true">← </span>Apps</Link></nav>
++    <nav aria-label="Breadcrumb" className="text-sm"><Link href={inventoryHref} className="text-accent-cyan hover:underline"><span aria-hidden="true">← </span>Intune apps</Link></nav>
 +    <header className="flex flex-wrap items-center gap-3">
 +      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-overlay/10 bg-bg-elevated">{icon.data?.icon?.value && !iconFailed ? <img onError={() => setIconFailed(true)} src={`data:${icon.data.icon.type || 'image/png'};base64,${icon.data.icon.value}`} alt={app.displayName} className="h-10 w-10 object-contain" /> : <AppIcon packageId={family || app.displayName} packageName={app.displayName} size="xl" className="h-12 w-12" />}</div>
 +      <div className="min-w-0 flex-1 basis-44">
 +        <h1 className="break-words text-2xl font-semibold text-text-primary">{app.displayName}</h1>
-+        <p className="mt-1 text-sm text-text-secondary">Version in Intune: <span className="font-medium text-text-primary">{app.displayVersion || 'Version unavailable'}</span></p>
++        <p className="mt-1 break-words text-sm text-text-secondary">Version in Intune: <span className="font-medium text-text-primary">{app.displayVersion || 'Version unavailable'}</span></p>
 +      </div>
 +      <Button variant="outline" onClick={() => setDetailsOpen(true)}>App details</Button>
 +    </header>
 +    {detailsOpen && <InventoryAppDetails appId={appId} inWorkspace onClose={() => setDetailsOpen(false)}
 +      onDeleted={() => router.replace(inventoryHref)} onUpdate={name => router.push(`/dashboard/apps?q=${encodeURIComponent(name)}`)} />}
 +
++    <details className={`${section} text-sm text-text-secondary`} onToggle={event => { if (event.currentTarget.open) setActionsLoaded(true); }}>
++      <summary className="cursor-pointer font-medium text-text-primary">More actions</summary>
++      <a className="inline-block text-accent-cyan hover:underline" href={intuneAppUrl(appId)} target="_blank" rel="noopener noreferrer">{OPEN_IN_INTUNE}<span className="sr-only"> (opens in a new tab)</span></a>
++      {ownTenant && actionsLoaded && <>
++        <h2 className="font-semibold text-text-primary">Previous copies</h2>
++        <PreviousCopies appId={appId} />
++        <RollbackPanel appId={appId} />
++        <RetirePanel appId={appId} onDeleted={() => router.replace(inventoryHref)} />
++      </>}
++    </details>
++    {ownTenant && <PreviousCopyNote appId={appId} />}
++    <Tabs value={tab} activationMode="manual" onValueChange={value => {
++      setTab(value);
++      window.history.replaceState(null, '', `#${value}`);
++    }}>
++      <TabsList aria-label="App workspace" className="grid h-auto grid-cols-2 sm:grid-cols-4">
++        {tabs.map(label => <TabsTrigger key={label} value={label.toLowerCase()} data-workspace-tab={label.toLowerCase()} className="min-h-11 whitespace-normal px-1">{label}</TabsTrigger>)}
++      </TabsList>
++      <TabsContent value="overview" className="space-y-4">
 +    <section className={section} aria-label="Current release outcomes">
 +      {ownTenant ? <>
 +        <InstallStatusBar appId={appId} compact />
@@ -1588,10 +1790,28 @@ index 000000000..220cfc14f
 +        </div>
 +      </> : <p>Install results are available only for your signed-in tenant.</p>}
 +    </section>
-+    <div className="grid items-start gap-4 lg:grid-cols-2">
++      <section className={section} aria-label="Current release">
++        <h2 className="text-lg font-semibold text-text-primary">Current release</h2>
++        <dl className="grid gap-3 text-sm lg:grid-cols-3">
++          <div><dt className="font-medium text-text-primary">Who gets it</dt><dd className="mt-1"><AppGroupsLine intuneAppId={appId} /></dd></div>
++          <div>
++            <dt className="font-medium text-text-primary"><Term term="installPrompts">Install behavior</Term></dt>
++            <dd className="mt-1 text-text-secondary">
++              <p>{current.isLoading ? 'Loading saved settings…' : savedInstallationSummary(config)}{!current.isLoading && hasAvailable && ' Available assignments remain optional in Company Portal.'}</p>
++            </dd>
++          </div>
++          <div>
++            <dt className="font-medium text-text-primary"><Term term="restartBehavior">Restart after installation</Term></dt>
++            <dd className="mt-1 text-text-secondary">{restart}</dd>
++          </div>
++        </dl>
++        {current.error && <p role="alert" className="text-sm text-status-warning">Could not load saved installer settings.</p>}
++      </section>
++      </TabsContent>
++      {/* Keep portalled editors mounted across hash navigation so drafts survive. */}
++      <TabsContent value="assignments" forceMount hidden={tab !== 'assignments'}>
 +      <section className={section} aria-labelledby="current-copy">
-+        <h2 id="current-copy" className="scroll-mt-24 text-lg font-semibold text-text-primary">Current release</h2>
-+        <PreviousCopyNote appId={appId} />
++        <h2 id="current-copy" className="scroll-mt-24 text-lg font-semibold text-text-primary">Assignments and install dates</h2>
 +        <dl className="space-y-3 text-sm">
 +          <div>
 +            <dt className="font-medium text-text-primary">Who gets it</dt>
@@ -1622,19 +1842,10 @@ index 000000000..220cfc14f
 +              <AppTimingPanel appId={appId} groupNames={app.assignmentGroupNames} />
 +            </dd>
 +          </div>
-+          <div>
-+            <dt className="font-medium text-text-primary"><Term term="installPrompts">Install behavior</Term></dt>
-+            <dd className="mt-1 text-text-secondary">
-+              <p>{current.isLoading ? 'Loading saved settings…' : savedInstallationSummary(config)}{!current.isLoading && hasAvailable && ' Available assignments remain optional in Company Portal.'}</p>
-+            </dd>
-+          </div>
-+          <div>
-+            <dt className="font-medium text-text-primary"><Term term="restartBehavior">Restart after installation</Term></dt>
-+            <dd className="mt-1 text-text-secondary">{restart}</dd>
-+          </div>
 +        </dl>
-+        {current.error && <p role="alert" className="text-sm text-status-warning">Could not load saved installer settings.</p>}
 +      </section>
++      </TabsContent>
++      <TabsContent value="updates" forceMount hidden={tab !== 'updates'} className="space-y-4">
 +      <section className={section} aria-labelledby="next-rollout">
 +        <h2 id="next-rollout" className="scroll-mt-24 text-lg font-semibold text-text-primary">Future updates</h2>
 +        {ownTenant && (
@@ -1667,12 +1878,15 @@ index 000000000..220cfc14f
 +              : savedGroups.length ? `Saved assignments: ${describeAssignments(savedGroups.map(row => ({ ...row, installTimeSettings: null })))}` : 'No saved groups reported. Review groups before deployment.'}</dd>
 +            {effective?.policy.mode !== 'restart' && differentGroups && <dd className="mt-1 text-status-warning">Saved assignments differ from this release. Replacements that copy live groups use the assignments in Intune. Review the audience before deploying.</dd>}
 +          </div>
-+          <div><dt className="font-medium text-text-primary">When it deploys to Intune</dt><dd className="mt-1 text-text-secondary">{publishStatus}</dd><dd className="mt-1"><Link href="/dashboard/updates#automatic-updates" className="text-accent-cyan hover:underline">Change the publishing window in App updates</Link></dd></div>
++          <div><dt className="font-medium text-text-primary">When it deploys to Intune</dt><dd className="mt-1 text-text-secondary">{publishStatus}</dd></div>
 +        </dl>}
++        {ownTenant && <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
++          <Link href="/dashboard/settings?tab=automation" className="text-accent-cyan hover:underline">Publishing window</Link>
++          <Link href="/dashboard/settings?tab=installation" className="text-accent-cyan hover:underline">Installation defaults</Link>
++        </div>}
 +        {ownTenant && !policies.error && (rules.error || insights.error) && <p role="alert" className="text-sm text-status-warning">Some saved update settings could not be loaded.</p>}
 +        {family && !policies.error && <p className="border-t border-overlay/10 pt-3 text-xs text-text-muted">Current and queued copies keep their settings.</p>}
 +      </section>
-+    </div>
 +    {showPilotSection && (
 +      <section className={section} aria-label="Pilot status">
 +        <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1687,23 +1901,27 @@ index 000000000..220cfc14f
 +      </section>
 +    )}
 +    <div className="divide-y divide-overlay/10 rounded-xl border border-overlay/10 bg-bg-surface px-4 text-sm text-text-secondary">
-+      {ownTenant && <details className="py-3"><summary className="cursor-pointer font-medium text-text-primary">App activity</summary><div className="pt-3"><AppActivityTimeline appId={appId} /></div></details>}
 +      <details className="space-y-2 py-3">
 +        <summary className="cursor-pointer font-medium text-text-primary">Timing and policy details</summary>
 +        <p>Install results describe this Intune copy. Per-computer versions are not collected.</p>
 +        <p>Use Install dates to change availability, deadlines and restart grace for this copy. Offline computers install after reconnecting.</p>
 +        <p>Install behavior is built into the package. Changes take effect on the next deployment. Intune in-use handling, restart grace and toolkit postponement are separate settings.</p>
-+        <div className="flex flex-wrap gap-x-4 gap-y-2"><Link href="/dashboard/updates#automatic-updates" className="text-accent-cyan hover:underline">Publishing window</Link><Link href="/dashboard/help#automatic-installation-policy" className="text-accent-cyan hover:underline">Installation policy help</Link></div>
++        <Link href="/dashboard/help#automatic-installation-policy" className="text-accent-cyan hover:underline">Installation policy help</Link>
 +      </details>
 +    </div>
++      </TabsContent>
++      <TabsContent value="history" className={section}>
++        {ownTenant && insights.data?.supported !== false ? <AppActivityTimeline appId={appId} /> : <p>Activity history is unavailable for this tenant.</p>}
++      </TabsContent>
++    </Tabs>
 +  </div>;
 +}
 diff --git a/components/hrm/InstallationPolicyPanel.test.ts b/components/hrm/InstallationPolicyPanel.test.ts
 new file mode 100644
-index 000000000..733c52589
+index 000000000..7f9369f01
 --- /dev/null
 +++ b/components/hrm/InstallationPolicyPanel.test.ts
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,203 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -1721,6 +1939,16 @@ index 000000000..733c52589
 +const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent === label)!;
 +beforeEach(async () => { state.mutate.mockReset(); state.exceptionMode = 'silent'; state.eligibility = undefined; state.restartPilotSupported = undefined; apps[0].deployment_config = { displayName: 'Vendor App', installScope: 'machine', installerType: 'msi' } as DeploymentConfig; const node = document.createElement('div'); document.body.append(node); root = createRoot(node); await act(async () => root.render(createElement(InstallationPolicyPanel, { apps }))); });
 +afterEach(async () => { vi.unstubAllGlobals(); await act(async () => root.unmount()); document.body.innerHTML = ''; });
++it('shows status and a Manage link instead of an editor in summary-only mode', async () => {
++  await act(async () => root.render(createElement(InstallationPolicyPanel, { apps, summaryOnly: true })));
++  const bar = document.querySelector('section[aria-label="Installation policy"]')!;
++  expect(bar.textContent).toContain('Use each app’s saved settings · 1 app exception');
++  const manage = bar.querySelector('a[href="/dashboard/settings?tab=installation"]');
++  expect(manage?.textContent).toBe('Manage');
++  expect(manage?.getAttribute('aria-label')).toBe('Manage installation defaults');
++  expect(bar.querySelector('button')).toBeNull();
++  expect(document.querySelector('[role="dialog"]')).toBeNull();
++});
 +it('keeps the current draft unless discarding is confirmed on scope changes and close', async () => {
 +  const confirm = vi.fn(() => false);
 +  vi.stubGlobal('confirm', confirm);
@@ -1747,12 +1975,22 @@ index 000000000..733c52589
 +  await act(async () => button('Edit installation policy').click());
 +  const panel = document.querySelector('[role="dialog"]')!;
 +  expect(panel.className).toContain('right-0'); expect(panel.getAttribute('aria-labelledby')).toBeTruthy();
++  expect(panel.textContent).toContain('Shared across your organization');
++  expect(panel.querySelector('a[href="/dashboard/inventory"]')?.textContent).toBe('Open Intune apps for install results');
 +  expect(document.querySelector<HTMLInputElement>('input[value="existing"]')!.checked).toBe(true);
 +  expect(document.querySelector('[aria-label="Days users can postpone"]')).toBeNull();
 +  expect(state.mutate).not.toHaveBeenCalled();
 +  expect(button('Save shared policy').disabled).toBe(true);
 +  await act(async () => document.querySelector<HTMLInputElement>('input[value="prompt"]')!.click());
 +  expect(document.body.textContent).toContain('Unsaved changes');
++  expect(panel.textContent).toContain('Intune install dates');
++  const prompt = panel.querySelector('input[value="prompt"]')!.closest('label')!;
++  expect(prompt.textContent).toContain('nobody is signed in');
++  expect(prompt.textContent).toContain('none of those apps are running');
++  expect(panel.textContent).toContain('first installation attempt that offers postponement');
++  expect(panel.textContent).toContain('saves the deadline if staff postpone or the prompt times out');
++  expect(panel.textContent).toContain('Intune decides when to try again');
++  expect(panel.textContent).toContain('cannot choose a timed snooze');
 +  await act(async () => button('Save shared policy').click());
 +  expect(state.mutate.mock.calls[0][0]).toEqual({ action: 'save', appId: '', policy: { mode: 'prompt', days: 3 } });
 +  expect(document.body.textContent).toContain('may not see a prompt');
@@ -1889,12 +2127,13 @@ index 000000000..733c52589
 +});
 diff --git a/components/hrm/InstallationPolicyPanel.tsx b/components/hrm/InstallationPolicyPanel.tsx
 new file mode 100644
-index 000000000..3828414ec
+index 000000000..997a0b036
 --- /dev/null
 +++ b/components/hrm/InstallationPolicyPanel.tsx
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,165 @@
 +'use client';
 +import { useState } from 'react';
++import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 +import Link from 'next/link';
 +import { Button } from '@/components/ui/button';
 +import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -1907,20 +2146,20 @@ index 000000000..3828414ec
 +import { usePilots } from '@/hooks/usePilots';
 +import { StatusStripRow } from './StatusStripRow';
 +import { StartupInstallationsLink } from './StartupInstallations';
++import { PostponementTiming } from './InstallExperienceSummary';
 +
 +// One name for this setting on every screen: the App updates row, the app page and the panel title.
 +export const HOW_UPDATES_INSTALL = 'Installation policy';
 +export const CHANGE_HOW_IT_INSTALLS = 'Change how it installs';
 +export const appExceptionCount = (n: number) => n === 1 ? '1 app exception' : `${n} app exceptions`;
 +
-+export function InstallationPolicyPanel({ apps, appId, intuneAppId, compact = false }: { apps: AppUpdatePolicy[]; appId?: string; intuneAppId?: string; compact?: boolean }) {
++export function InstallationPolicyPanel({ apps, appId, intuneAppId, compact = false, summaryOnly = false }: { apps: AppUpdatePolicy[]; appId?: string; intuneAppId?: string; compact?: boolean; summaryOnly?: boolean }) {
 +  const { data, isLoading, error, action } = useInstallationPolicy();
 +  const [open, setOpen] = useState(false);
 +  const [selected, setSelected] = useState('');
 +  const [inherit, setInherit] = useState(false);
 +  const [draft, setDraft] = useState<InstallationPolicy>({ mode: 'existing', days: 3 });
 +  const [saved, setSaved] = useState(false);
-+  if (data?.supported === false) return null;
 +  const exceptions = data?.exceptions ?? [];
 +  const selectedApp = apps.find(app => app.winget_id.toLowerCase() === selected.toLowerCase());
 +  const selectedName = selectedApp?.deployment_config?.displayName || selected;
@@ -1937,6 +2176,8 @@ index 000000000..3828414ec
 +  const restartOffered = data?.restartPilotSupported !== false || draft.mode === 'restart' || stored?.mode === 'restart';
 +  const dirty = !!stored && (inherit !== (!!selected && !savedException) || (!inherit && (draft.mode !== stored.mode || draft.days !== stored.days || (draft.mode === 'restart' && draft.restartPilot?.groupId !== stored.restartPilot?.groupId))));
 +  const effectiveMode = selected && inherit && data?.shared ? data.shared.mode : draft.mode;
++  useUnsavedChanges(open && (action.isPending || (!saved && dirty)));
++  if (data?.supported === false) return null;
 +  const canLeave = () => !action.isPending && (!open || saved || !dirty || window.confirm('Discard unsaved installation policy changes?'));
 +  const choose = (appId: string) => {
 +    if (!canLeave()) return;
@@ -1947,14 +2188,14 @@ index 000000000..3828414ec
 +  };
 +  // HRM patch 0058 (choice 4B): one strip row; the rule's details and links are in the dialog.
 +  const summaryPolicy = (appId ? exceptions.find(p => p.appId.toLowerCase() === appId.toLowerCase()) : undefined) ?? data?.shared;
-+  const sharedSummary = !summaryPolicy ? null : summaryPolicy.mode === 'existing' ? 'Use each app’s saved settings' : summaryPolicy.mode === 'prompt' ? `Users can postpone · ${summaryPolicy.days} days` : summaryPolicy.mode === 'restart' ? 'Install after next restart · Beta' : 'Install without postponement';
++  const sharedSummary = !summaryPolicy ? null : summaryPolicy.mode === 'existing' ? 'Use each app’s saved settings' : summaryPolicy.mode === 'prompt' ? installationPolicySummary(summaryPolicy) : summaryPolicy.mode === 'restart' ? 'Install after next restart · Beta' : 'Install without postponement';
 +  const close = () => { if (canLeave()) setOpen(false); };
-+  const editor = <Dialog open={open} onOpenChange={value => { if (value) { choose(appId ?? ''); setOpen(true); } else close(); }}>
++  const editor = summaryOnly ? <Link href="/dashboard/settings?tab=installation" aria-label="Manage installation defaults" className="justify-self-start text-sm font-medium text-accent-cyan hover:underline">Manage</Link> : <Dialog open={open} onOpenChange={value => { if (value) { choose(appId ?? ''); setOpen(true); } else close(); }}>
 +        <DialogTrigger asChild><Button variant={compact ? 'outline' : 'link'} size="sm" className={compact ? undefined : 'justify-self-start px-0 text-accent-cyan'} disabled={!data?.shared}>{appId ? CHANGE_HOW_IT_INSTALLS : 'Edit installation policy'}</Button></DialogTrigger>
 +        <DialogContent side="right" onInteractOutside={e => { if (action.isPending) e.preventDefault(); }} onEscapeKeyDown={e => { if (action.isPending) e.preventDefault(); }} hideCloseButton={action.isPending}>
 +          <DialogHeader className="pr-12">
 +            <DialogTitle>{HOW_UPDATES_INSTALL}</DialogTitle>
-+            <DialogDescription>{selected && `For ${selectedName} only. `}{effectiveMode === 'restart'
++            <DialogDescription>{selected ? `For ${selectedName} only. ` : 'Shared across your organization except for apps with their own rules. '}{effectiveMode === 'restart'
 +              ? 'Only a restart pilot you start separately uses this rule. Saving does not deploy it.'
 +              : 'Choose how future automatic updates install. Current and queued packages stay unchanged.'}</DialogDescription>
 +          </DialogHeader>
@@ -1976,7 +2217,7 @@ index 000000000..3828414ec
 +            {!inherit && <fieldset disabled={action.isPending} className="space-y-2 disabled:opacity-50">
 +              <legend className="mb-2 text-sm font-medium text-text-primary">What staff see</legend>
 +              {([
-+                ['prompt', 'Let users install now or postpone', 'Postponement starts at each computer’s first install attempt.'],
++                ['prompt', 'Let users install now or postpone', 'Staff may not see a prompt if nobody is signed in or if a close-app list is set and none of those apps are running. Installation can proceed without asking.'],
 +                ['silent', 'Install automatically', 'Install when Intune runs the Required assignment, without a postponement prompt.'],
 +                ['existing', 'Use each app’s saved settings', 'Use the update policy’s saved installation settings.'],
 +              ] as const).map(([mode, label, hint]) => (
@@ -1992,10 +2233,11 @@ index 000000000..3828414ec
 +                <select aria-label="Days users can postpone" className="mt-2 w-full rounded-lg border border-overlay/15 bg-bg-elevated p-3 text-text-primary" value={draft.days} onChange={e => { setDraft({ ...draft, days: Number(e.target.value) }); setSaved(false); action.reset(); }}>{Array.from({ length: 14 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} {n === 1 ? 'day' : 'days'}</option>)}</select>
 +              </label>}
 +            </fieldset>}
++            {effectiveMode === 'prompt' && <PostponementTiming />}
 +            <details open={effectiveMode === 'restart'} className="border-t border-overlay/10 pt-4 text-sm text-text-secondary space-y-2">
 +              <summary className="cursor-pointer font-medium text-text-primary">Employee preview</summary>
 +              {effectiveMode === 'restart' ? <p>Installation waits for a later Windows startup and may continue after sign-in. No restart is forced. Intune may report retry or failure while waiting.</p>
-+                : effectiveMode === 'prompt' ? <p>Staff may not see a prompt if nobody is signed in or the app can stay open. After the postponement period, installation runs at the next Intune attempt.</p>
++                : effectiveMode === 'prompt' ? <p>When the prompt appears, staff can install now or postpone. Postponing again does not extend the deadline.</p>
 +                : effectiveMode === 'silent' ? <p>Installs when Intune runs the Required assignment, without a postponement prompt.</p>
 +                : <p>Uses the app’s saved installation behavior. Review its deployment configuration to see whether it installs silently, offers postponement or uses the startup Beta.</p>}
 +              <p className="text-xs text-text-muted">{effectiveMode === 'restart' ? 'Only an explicitly started restart Beta pilot uses this rule.' : 'Manual updates and ordinary pilots keep their own reviewed settings.'} Current and queued packages do not change.</p>
@@ -2003,7 +2245,7 @@ index 000000000..3828414ec
 +                <dt className="text-text-muted">Intune delivery</dt>
 +                <dd className="text-right font-medium text-text-primary">When Intune runs the assignment<span className="block text-xs font-normal text-text-muted">No fixed computer installation time</span></dd>
 +              </dl>}
-+              <Link href="/dashboard/inventory" onNavigate={e => { if (!canLeave()) e.preventDefault(); }} className="text-xs text-accent-cyan hover:underline">Open Apps for install results</Link>
++              <Link href="/dashboard/inventory" onNavigate={e => { if (!canLeave()) e.preventDefault(); }} className="text-xs text-accent-cyan hover:underline">Open Intune apps for install results</Link>
 +            </details>
 +            <div className="flex flex-wrap gap-4 text-xs"><Link href="/dashboard/help#automatic-installation-policy" target="_blank" rel="noopener noreferrer" className="text-accent-cyan hover:underline">Automatic installation guide<span className="sr-only"> (opens in a new tab)</span></Link>
 +              {!appId && <span onClickCapture={e => { if (!canLeave()) e.stopPropagation(); }}><StartupInstallationsLink onOpen={() => setOpen(false)} /></span>}
@@ -2024,7 +2266,7 @@ index 000000000..3828414ec
 +          </DialogFooter>
 +        </DialogContent>
 +      </Dialog>;
-+  if (compact) return editor;
++  if (compact && !summaryOnly) return editor;
 +  const summary = isLoading ? 'Loading…' : <>{sharedSummary}{!appId && exceptions.length > 0 && <> · {appExceptionCount(exceptions.length)}</>}</>;
 +  return <StatusStripRow label={`${HOW_UPDATES_INSTALL}:`} summary={summary} action={editor}>
 +    {error && <p role="alert" className="text-sm text-status-error">{error.message}</p>}
@@ -2682,17 +2924,20 @@ index 000000000..53574f2c1
 +});
 diff --git a/lib/hrm/__tests__/installation-policy.test.ts b/lib/hrm/__tests__/installation-policy.test.ts
 new file mode 100644
-index 000000000..af0b65064
+index 000000000..f06d057c6
 --- /dev/null
 +++ b/lib/hrm/__tests__/installation-policy.test.ts
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,51 @@
 +import { describe, expect, it } from 'vitest';
 +import Database from 'better-sqlite3';
 +import { runSqliteMigrations } from '@/lib/db/sqlite-migrations';
-+import { applyInstallationPolicy, installationPolicyError } from '../installation-policy';
++import { applyInstallationPolicy, installationPolicyError, installationPolicySummary } from '../installation-policy';
 +import { createInstallationPolicyStore } from '../installation-policy-store';
 +import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 +describe('automatic installation policy', () => {
++  it('starts the day limit at the first offer on each computer', () => {
++    expect(installationPolicySummary({ mode: 'prompt', days: 1 })).toBe('Allow postponement for 1 day from each computer’s first installation attempt that offers postponement');
++  });
 +  it('resolves tenant-wide inheritance, case-insensitive exceptions and reverting an exception', () => {
 +    const db = new Database(':memory:'); runSqliteMigrations(db);
 +    const store = createInstallationPolicyStore(() => db);
@@ -2718,7 +2963,7 @@ index 000000000..af0b65064
 +      allowDefer: true, deferDays: 3, deferTimes: 1000, deployMode: 'Auto', closeCountdown: 300, processesToClose: original.processesToClose });
 +    expect(config.deferDeadline).toBeUndefined(); expect(config.forceCloseProcessesCountdown).toBeUndefined();
 +    expect(original.deferDeadline).toBe('2025-01-01');
-+    expect(applyInstallationPolicy(config, { mode: 'silent', days: 3 })).toMatchObject({ allowDefer: false, deployMode: 'Silent', deferDays: undefined });
++    expect(applyInstallationPolicy(config, { mode: 'silent', days: 3 })).toMatchObject({ allowDefer: false, deployMode: 'Silent', deferDays: undefined, deferByDaysOnly: false, deferTimes: 3 });
 +  });
 +  it.each([null, [], {}, { mode: 'prompt', days: 0 }, { mode: 'prompt', days: 1.5 }, { mode: 'prompt', days: 15 }, { mode: 'login', days: 3 }])('rejects invalid policy %j', value => {
 +    expect(installationPolicyError(value)).not.toBeNull();
@@ -3010,10 +3255,10 @@ index 000000000..cb553e54e
 +}
 diff --git a/lib/hrm/installation-policy-store.ts b/lib/hrm/installation-policy-store.ts
 new file mode 100644
-index 000000000..f117cc99b
+index 000000000..3c3059931
 --- /dev/null
 +++ b/lib/hrm/installation-policy-store.ts
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,29 @@
 +import type Database from 'better-sqlite3';
 +import { DEFAULT_INSTALLATION_POLICY, type InstallationPolicy } from './installation-policy';
 +export function createInstallationPolicyStore(getDb: () => Database.Database) {
@@ -3025,6 +3270,7 @@ index 000000000..f117cc99b
 +    return result;
 +  };
 +  return {
++    exception: read,
 +    shared: (tenant: string) => read(tenant, '') ?? { ...DEFAULT_INSTALLATION_POLICY },
 +    effective: (tenant: string, app: string) => read(tenant, app) ?? read(tenant, '') ?? { ...DEFAULT_INSTALLATION_POLICY },
 +    exceptions(tenant: string) {
@@ -3044,10 +3290,10 @@ index 000000000..f117cc99b
 +}
 diff --git a/lib/hrm/installation-policy.ts b/lib/hrm/installation-policy.ts
 new file mode 100644
-index 000000000..f6f4af228
+index 000000000..0704ea98e
 --- /dev/null
 +++ b/lib/hrm/installation-policy.ts
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,32 @@
 +import { DEFAULT_PSADT_CONFIG, type PSADTConfig } from '@/types/psadt';
 +
 +export interface InstallationPolicy { mode: 'existing' | 'prompt' | 'silent' | 'restart'; days: number; restartPilot?: { groupId: string; groupName: string } }
@@ -3063,12 +3309,14 @@ index 000000000..f6f4af228
 +  if (p.mode === 'restart') return 'Install after next restart · Beta';
 +  if (p.mode === 'existing') return 'Keep each app’s saved installation settings';
 +  if (p.mode === 'silent') return 'Install automatically without a postponement prompt';
-+  return `Allow postponement for ${p.days} ${p.days === 1 ? 'day' : 'days'} from the first installation attempt`;
++  return `Allow postponement for ${p.days} ${p.days === 1 ? 'day' : 'days'} from each computer’s first installation attempt that offers postponement`;
 +}
 +/** Only automatic releases use this rule. Keep installer commands, detection and restart behavior. */
 +export function applyInstallationPolicy(saved: PSADTConfig | undefined, policy: InstallationPolicy): PSADTConfig | undefined {
 +  if (policy.mode === 'existing') return saved;
 +  const result: PSADTConfig = { ...DEFAULT_PSADT_CONFIG, ...saved };
++  // 1000 is a workflow placeholder, not the user's chosen count.
++  if (result.deferByDaysOnly) result.deferTimes = DEFAULT_PSADT_CONFIG.deferTimes;
 +  if (policy.mode === 'restart') return { ...result, installAfterRestartBeta: true, allowDefer: false, deferByDaysOnly: false, deployMode: 'Silent', restartBehavior: 'Suppress' };
 +  delete result.installAfterRestartBeta;
 +  // Old absolute deadlines and count limits must not shorten a new version's choice period.
@@ -3805,7 +4053,7 @@ index 000000000..4bf55a471
 +/** A grace period needs an app whose restart behavior is "based on return code" or "force" (PSADT Prompt, Defer or Force). */
 +export const restartGraceSupported = (psadtRestartBehavior: unknown): boolean => ['Force', 'Prompt', 'Defer'].includes(String(psadtRestartBehavior));
 diff --git a/packager/src/intune-uploader.ts b/packager/src/intune-uploader.ts
-index fd6905bc2..d03059df7 100644
+index fd6905bc2..01a5d5680 100644
 --- a/packager/src/intune-uploader.ts
 +++ b/packager/src/intune-uploader.ts
 @@ -1,3 +1,5 @@
@@ -3877,15 +4125,43 @@ index fd6905bc2..d03059df7 100644
    /**
     * Upload .intunewin package to Intune
     */
-@@ -314,6 +324,8 @@ export class IntuneUploader {
-    * to Auto mode and show UI to logged-in users. Explicit 'Auto' adds no flag.
+@@ -311,24 +321,26 @@ export class IntuneUploader {
+   /**
+    * Build install/uninstall command lines based on deploy mode from psadtConfig.
+    * When deployMode is absent, defaults to Silent so PSADT v4 does not fall back
+-   * to Auto mode and show UI to logged-in users. Explicit 'Auto' adds no flag.
++   * to Auto mode and show UI to logged-in users. Only an explicit automatic
++   * postponement policy overrides the local script's Silent default on install.
     */
    private buildCommandLines(job: PackagingJob): { install: string; uninstall: string } {
 +    const problem = startupPackageProblem(job); if (problem) throw new Error(problem);
 +    if (startupEnabled(job)) return { install: 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\\IntuneGet-StartupInstall.ps1 -Mode Stage', uninstall: 'cmd.exe /d /c Uninstall-AfterRestart.cmd' };
      const packageConfig = this.asRecord(job.package_config);
++    const settings = this.asRecord(packageConfig?.psadtConfig);
      let deployModeFlag = ' -DeployMode Silent';
  
+-    if (packageConfig) {
+-      const psadtConfig = this.asRecord(packageConfig.psadtConfig);
+-      const deployMode = psadtConfig?.deployMode;
+-      if (deployMode === 'NonInteractive') {
+-        deployModeFlag = ' -DeployMode NonInteractive';
+-      } else if (deployMode === 'Auto') {
+-        deployModeFlag = '';
+-      }
++    if (settings?.deployMode === 'NonInteractive') {
++      deployModeFlag = ' -DeployMode NonInteractive';
++    } else if (settings?.deployMode === 'Auto') {
++      deployModeFlag = '';
+     }
+
++    const prompt = this.asRecord(packageConfig?.installationPolicy)?.mode === 'prompt' &&
++      settings?.deployMode === 'Auto' && settings.allowDefer === true;
+     return {
+-      install: `Invoke-AppDeployToolkit.exe${deployModeFlag}`,
++      install: `Invoke-AppDeployToolkit.exe${prompt ? ' -DeployMode Auto' : deployModeFlag}`,
+       uninstall: `Invoke-AppDeployToolkit.exe -DeploymentType Uninstall${deployModeFlag}`,
+     };
+   }
 @@ -377,6 +389,8 @@ export class IntuneUploader {
          { returnCode: 3010, type: 'softReboot' },
          { returnCode: 1641, type: 'hardReboot' },
@@ -4248,13 +4524,27 @@ index 000000000..ba7954bba
 + expect(result.stdout).toContain('PASS: preserve/reset');
 +});
 diff --git a/packager/tests/intune-uploader-payload.test.ts b/packager/tests/intune-uploader-payload.test.ts
-index 892c4ea63..0e7d5a1bb 100644
+index 892c4ea63..edc811d4c 100644
 --- a/packager/tests/intune-uploader-payload.test.ts
 +++ b/packager/tests/intune-uploader-payload.test.ts
-@@ -164,3 +164,13 @@ describe('IntuneUploader Win32 app payload', () => {
+@@ -164,3 +164,28 @@ describe('IntuneUploader Win32 app payload', () => {
      expect(graph.patch).not.toHaveBeenCalled();
    });
  });
++
++it('overrides the local Silent default only for an explicit automatic postponement policy on install', async () => {
++  const graph = graphMock();
++  const uploader = new IntuneUploader(config) as unknown as TestableUploader;
++  await uploader.createWin32App(graph, packagingJob({ package_config: {
++    installationPolicy: { mode: 'prompt', days: 3 },
++    psadtConfig: { allowDefer: true, deferByDaysOnly: true, deferDays: 3, deferTimes: 1000, deployMode: 'Auto' },
++  } }), 'app.intunewin');
++  expect(graph.post.mock.calls[0][1]).toMatchObject({
++    installCommandLine: 'Invoke-AppDeployToolkit.exe -DeployMode Auto',
++    uninstallCommandLine: 'Invoke-AppDeployToolkit.exe -DeploymentType Uninstall',
++    returnCodes: expect.arrayContaining([{ returnCode: 1602, type: 'retry' }]),
++  });
++});
 +
 +it('maps an enabled postponement to retry while leaving silent packages unchanged', async () => {
 +  for (const allowDefer of [true, false]) {
@@ -4263,6 +4553,7 @@ index 892c4ea63..0e7d5a1bb 100644
 +    const body = graph.post.mock.calls[0][1] as { returnCodes: { returnCode: number; type: string }[]; installCommandLine: string };
 +    expect(body.returnCodes.some(code => code.returnCode === 1602 && code.type === 'retry')).toBe(allowDefer);
 +    expect(body.installCommandLine.includes('-DeployMode Silent')).toBe(!allowDefer);
++    expect(body.installCommandLine).not.toContain('-DeployMode Auto');
 +  }
 +});
 diff --git a/packager/tests/intunewin-writer.test.ts b/packager/tests/intunewin-writer.test.ts
@@ -4801,14 +5092,50 @@ index 000000000..ee79c4439
 +}
 diff --git a/components/hrm/InstallExperienceSummary.tsx b/components/hrm/InstallExperienceSummary.tsx
 new file mode 100644
-index 000000000..83bbeef38
+index 000000000..6ebf7d6ea
 --- /dev/null
 +++ b/components/hrm/InstallExperienceSummary.tsx
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,72 @@
 +'use client';
 +import { installExperience, installSettingsProblem, TOOLKIT_MODES, type PackagingPath } from '@/lib/hrm/install-experience';
 +import type { PSADTConfig, DeployMode } from '@/types/psadt';
 +import { useId } from 'react';
++
++export function PostponementTiming() {
++  return <dl className="space-y-2 text-sm text-text-secondary">
++    <div><dt className="font-medium text-text-primary">Intune install dates</dt><dd>These control delivery and enforcement. Postponing does not change them.</dd></div>
++    <div><dt className="font-medium text-text-primary">First attempt</dt><dd>A day limit starts on each computer’s first installation attempt that offers postponement, not when you publish the app. The toolkit saves the deadline if staff postpone or the prompt times out.</dd></div>
++    <div><dt className="font-medium text-text-primary">Retry</dt><dd>Intune decides when to try again. Staff cannot choose a timed snooze. Once a limit is reached, the next attempt proceeds without postponement.</dd></div>
++  </dl>;
++}
++
++export function PostponementLimits({ config, updateConfig, prefix }: {
++  config: PSADTConfig; updateConfig: (value: Partial<PSADTConfig>) => void; prefix: 'cart' | 'package';
++}) {
++  const field = 'px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm';
++  return <div className="ml-6 border-l-2 border-overlay/15 pl-4 space-y-4">
++    {config.deferByDaysOnly ? <button type="button" className="text-sm text-accent-cyan hover:underline"
++      onClick={() => updateConfig({ deferByDaysOnly: false })}>Switch from days only to a postponement count</button> :
++      <label className="block text-sm font-medium text-text-secondary">Maximum postponements
++        <input id={`${prefix}-defer-count`} type="number" min="0" max="1000" value={config.deferTimes ?? 3}
++          onChange={e => updateConfig({ deferTimes: e.target.value === '' ? 3 : Number(e.target.value) })}
++          className={`block mt-2 w-24 ${field}`} />
++      </label>}
++    <label className="block text-sm font-medium text-text-secondary">Days from the first attempt {config.deferByDaysOnly ? '(1 to 14)' : '(optional)'}
++      <input id={`${prefix}-defer-days`} type="number" min={config.deferByDaysOnly ? 1 : 0} max={config.deferByDaysOnly ? 14 : 3650} step={config.deferByDaysOnly ? 1 : 'any'}
++        value={config.deferDays || ''} onChange={e => updateConfig({ deferDays: e.target.value ? Number(e.target.value) : undefined })}
++        className={`block mt-2 w-24 ${field}`} />
++    </label>
++    {(!config.deferByDaysOnly || config.deferDeadline) && <div>
++      <label className="block text-sm font-medium text-text-secondary">Postponement deadline instead of days (optional)
++        <input id={`${prefix}-defer-date`} type="date" value={config.deferDeadline || ''}
++          onChange={e => updateConfig({ deferDeadline: e.target.value || undefined })} className={`block mt-2 ${field}`} />
++      </label>
++      <p className="mt-1 text-xs text-text-muted">A date-only deadline expires at the start of that date on each computer.</p>
++    </div>}
++    <PostponementTiming />
++  </div>;
++}
 +
 +export function ToolkitModePicker({ config, path, onChange }: { config: PSADTConfig; path: PackagingPath; onChange: (value: DeployMode) => void }) {
 +  const id = useId();
@@ -4817,7 +5144,7 @@ index 000000000..83bbeef38
 +    <select id={id} value={config.deployMode || 'Silent'} disabled={!!config.installAfterRestartBeta || path === 'unknown' || path === 'unavailable'}
 +      onChange={event => onChange(event.target.value as DeployMode)}
 +      className="w-full rounded-lg border border-overlay/15 bg-bg-elevated px-3 py-2 text-sm text-text-primary disabled:opacity-60">
-+      {TOOLKIT_MODES.map(mode => <option key={mode.value} value={mode.value} disabled={mode.value === 'Auto' && path === 'local'}>{mode.label}{mode.value === 'Auto' && path === 'local' ? ' (unavailable locally)' : ''}</option>)}
++      {TOOLKIT_MODES.map(mode => <option key={mode.value} value={mode.value} disabled={mode.value === 'Auto' && path === 'local'}>{mode.label}{mode.value === 'Auto' && path === 'local' ? ' (unavailable for custom local packages)' : ''}</option>)}
 +    </select>
 +    <p className="text-xs text-text-muted">Controls IntuneGet’s toolkit windows. The vendor installer still uses its configured command and switches. Intune notifications are separate.</p>
 +    <a href="/dashboard/help#install-settings" className="inline-block text-xs text-accent-cyan underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-cyan">Installation settings guide</a>
@@ -4836,6 +5163,7 @@ index 000000000..83bbeef38
 +    {experience.restartPrompt && <p className="mt-2 text-status-warning">The package restart countdown can restart the computer after installation, even when the installer did not request a restart.</p>}
 +    {path === 'github' && config.restartBehavior !== 'Suppress' && <p className="mt-2 text-text-secondary">{config.restartBehavior === 'Force' ? 'Intune is configured to force a restart. Toolkit window settings do not suppress it.' : 'Intune handles restart-required return codes using the assignment’s restart settings.'}</p>}
 +    {experience.known && !experience.automatic && (config.allowDefer || config.showClosePrompt || config.customPrompts?.some(p => p.enabled)) && <details className="mt-3 text-text-secondary"><summary className="cursor-pointer rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-cyan">Saved question settings are inactive</summary><p className="mt-2 text-xs">Your saved close-app, postponement and message choices are kept. They do not ask staff in this mode. Choose Ask when needed to use them on a supported packaging service.</p></details>}
++    {experience.localPolicy && <p className="mt-2 text-sm text-text-secondary">{experience.localPolicy}</p>}
 +    {path === 'local' && <p className="mt-2 text-xs text-text-muted">This local packager supports process handling and disk checks. Branding, status messages and package restart countdowns are not generated; Intune restart behavior is suppressed.</p>}
 +    {path === 'unknown' && <p role="status" className="mt-2 text-xs text-text-muted">Installation options are unavailable until this server’s packaging capabilities can be verified. Reload after signing in.</p>}
 +  </section>;
@@ -4874,13 +5202,13 @@ index 000000000..121695bfd
 +}
 diff --git a/lib/hrm/__tests__/install-experience.test.ts b/lib/hrm/__tests__/install-experience.test.ts
 new file mode 100644
-index 000000000..a71beee84
+index 000000000..a298ad5d2
 --- /dev/null
 +++ b/lib/hrm/__tests__/install-experience.test.ts
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,73 @@
 +import { describe, it, expect } from 'vitest';
 +import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
-+import { installExperience, installSettingsProblem } from '../install-experience';
++import { installExperience, installSettingsProblem, updateInstallConfig } from '../install-experience';
 +import { settingsSummaries } from '../settings-summary';
 +
 +const config = () => structuredClone(DEFAULT_PSADT_CONFIG);
@@ -4908,16 +5236,35 @@ index 000000000..a71beee84
 +  it('reports every active postponement limit and ignores disabled messages', () => {
 +    const saved = { ...config(), deployMode: 'Auto' as const, allowDefer: true, deferTimes: 0, deferDays: 2, deferDeadline: '2027-01-03', customPrompts: [{ enabled: false, timing: 'pre-install' as const, title: 'Stored', message: 'Hidden', icon: 'None' as const }] };
 +    const result = installExperience(saved);
-+    expect(result.deferral).toBe('0 postponements, 2 days from the first attempt, until 2027-01-03');
++    expect(result.deferral).toBe('0 postponements, 2 days from the first eligible attempt, until 2027-01-03');
 +    expect(result.messages).toBe(false);
 +    expect(installExperience({ ...saved, deferByDaysOnly: true }).deferral).not.toContain('postponements');
 +  });
 +  it('does not claim local Auto parity or trust an unknown packaging path', () => {
-+    expect(installExperience({ ...config(), deployMode: 'Auto' }, 'local').staff).toContain('defaults to Silent');
++    const custom = installExperience({ ...config(), deployMode: 'Auto', allowDefer: true, deferByDaysOnly: true, deferDays: 3 }, 'local');
++    expect(custom.staff).toContain('custom deployment');
++    expect(custom.staff).toContain('defaults to Silent');
++    expect(custom.automatic).toBe(false);
++    expect(custom.deferral).toBe('Saved, inactive in this mode');
++    expect(custom.localPolicy).toContain('automatic updates');
++    expect(custom.localPolicy).toContain('day limit, not a postponement count');
 +    const unknown = installExperience({ ...config(), deployMode: 'Auto', allowDefer: true }, 'unknown');
 +    expect(unknown.known).toBe(false);
 +    expect(unknown.automatic).toBe(false);
 +    expect(unknown.deferral).toBe('Saved; packaging not verified');
++  });
++  it('keeps the day-only contract until explicitly switching to a real count', () => {
++    const policy = { ...config(), deployMode: 'Auto' as const, allowDefer: true, deferByDaysOnly: true, deferTimes: 1000, deferDays: 1 };
++    expect(installExperience(policy).deferral).toBe('1 day from the first eligible attempt');
++    for (const deferDays of [undefined, 0, 1.5, 15]) {
++      expect(installSettingsProblem({ ...policy, deferDays })).toContain('1 to 14');
++    }
++    expect(installSettingsProblem({ ...policy, deferDays: 14 })).toBeNull();
++    const edited = updateInstallConfig(policy, { deferByDaysOnly: false });
++    expect(edited).toMatchObject({ deferTimes: 3, deferDays: 1, allowDefer: true });
++    expect(policy.deferTimes).toBe(1000);
++    expect(installSettingsProblem({ ...edited, deferTimes: 1.5 })).toContain('whole number');
++    expect(installSettingsProblem({ ...edited, deferDays: 1.5 })).toBeNull();
 +  });
 +  it('rejects competing active deadlines while preserving inactive values and one time limit', () => {
 +    const saved = { ...config(), deployMode: 'Auto' as const, allowDefer: true, deferTimes: 3, deferDays: 2, deferDeadline: '2027-01-03' };
@@ -4934,11 +5281,11 @@ index 000000000..a71beee84
 +});
 diff --git a/lib/hrm/install-experience.ts b/lib/hrm/install-experience.ts
 new file mode 100644
-index 000000000..09f75e68f
+index 000000000..6fb78c3dd
 --- /dev/null
 +++ b/lib/hrm/install-experience.ts
-@@ -0,0 +1,53 @@
-+import type { PSADTConfig } from '@/types/psadt';
+@@ -0,0 +1,77 @@
++import { DEFAULT_PSADT_CONFIG, type PSADTConfig } from '@/types/psadt';
 +
 +export type PackagingPath = 'github' | 'local' | 'unavailable' | 'unknown';
 +
@@ -4948,10 +5295,31 @@ index 000000000..09f75e68f
 +  { value: 'Auto', label: 'Ask when needed (automatic)' },
 +] as const;
 +
++// The pinned workflow strips a placeholder count of 1000 for day-only policies.
++// Never expose that count when editing an automatic package as a custom one.
++export function updateInstallConfig(config: PSADTConfig, updates: Partial<PSADTConfig>): PSADTConfig {
++  const next = { ...config, ...updates };
++  if (config.deferByDaysOnly && (!next.allowDefer || !next.deferByDaysOnly)) {
++    next.deferByDaysOnly = false;
++    next.deferTimes = DEFAULT_PSADT_CONFIG.deferTimes;
++  }
++  return next;
++}
++
 +/** PSADT 4.1.8 persists one deadline; days plus a date do not form two bounds. */
-+export function installSettingsProblem(config: Pick<PSADTConfig, 'deployMode' | 'allowDefer' | 'deferDays' | 'deferDeadline' | 'installAfterRestartBeta'>, path: PackagingPath = 'github'): string | null {
-+  if (path === 'github' && !config.installAfterRestartBeta && config.deployMode === 'Auto' && config.allowDefer && Number(config.deferDays) > 0 && config.deferDeadline) {
++export function installSettingsProblem(config: Partial<PSADTConfig>, path: PackagingPath = 'github'): string | null {
++  if (path !== 'github' || config.installAfterRestartBeta || config.deployMode !== 'Auto' || !config.allowDefer) return null;
++  if (Number(config.deferDays) > 0 && config.deferDeadline) {
 +    return 'Choose a day limit or a date deadline. The toolkit stores one deadline, so combining both can replace the day limit on a later attempt.';
++  }
++  if (config.deferByDaysOnly && (!Number.isInteger(config.deferDays) || !config.deferDays || config.deferDays < 1 || config.deferDays > 14)) {
++    return 'Choose 1 to 14 whole days or switch to a postponement count.';
++  }
++  if (!config.deferByDaysOnly && config.deferTimes != null && (!Number.isInteger(config.deferTimes) || config.deferTimes < 0 || config.deferTimes > 1000)) {
++    return 'Choose a whole number of postponements from 0 to 1000.';
++  }
++  if (config.deferDays != null && (!Number.isFinite(config.deferDays) || config.deferDays < 0 || config.deferDays > 3650)) {
++    return 'Choose a positive day limit up to 3650 days or clear the field.';
 +  }
 +  return null;
 +}
@@ -4960,6 +5328,8 @@ index 000000000..09f75e68f
 +export function installExperience(config: PSADTConfig, path: PackagingPath = 'github') {
 +  const mode = config.installAfterRestartBeta ? 'Silent' : config.deployMode || 'Silent';
 +  const known = path === 'github' || path === 'local';
++  // This is a custom deployment preview. A copied day-only config alone is
++  // not the automatic job's installationPolicy.mode === 'prompt' snapshot.
 +  const automatic = mode === 'Auto' && path === 'github';
 +  const visible = mode !== 'Silent' && path === 'github' && !config.installAfterRestartBeta;
 +  const processes = config.processesToClose?.filter(p => p.name.trim()).length || 0;
@@ -4967,8 +5337,8 @@ index 000000000..09f75e68f
 +  const enabledMessages = config.customPrompts?.filter(p => p.enabled).length || 0;
 +  const enabledNotifications = config.balloonTips?.filter(p => p.enabled).length || 0;
 +  const limits = [
-+    !config.deferByDaysOnly && `${config.deferTimes ?? 3} postponements`,
-+    config.deferDays && `${config.deferDays} days from the first attempt`,
++    !config.deferByDaysOnly && `${config.deferTimes ?? 3} ${config.deferTimes === 1 ? 'postponement' : 'postponements'}`,
++    config.deferDays && `${config.deferDays} ${config.deferDays === 1 ? 'day' : 'days'} from the first eligible attempt`,
 +    config.deferDeadline && `until ${config.deferDeadline}`,
 +  ].filter(Boolean).join(', ');
 +  const deferral = automatic && config.allowDefer ? limits || 'Enabled' : config.allowDefer ? known ? 'Saved, inactive in this mode' : 'Saved; packaging not verified' : 'Off';
@@ -4977,14 +5347,15 @@ index 000000000..09f75e68f
 +    config.blockExecution && processes > 0 && 'Listed apps cannot reopen during installation.',
 +    config.checkDiskSpace && `Free space is checked${config.requiredDiskSpace !== undefined ? ` (${config.requiredDiskSpace} MB minimum)` : ' against package size'}.`,
 +  ].filter(Boolean) as string[];
-+  let staff = !known ? 'Verify the packaging service to see which options apply.'
++  const staff = !known ? 'Verify the packaging service to see which options apply.'
 +    : config.installAfterRestartBeta ? 'Staged for a later startup. No forced reboot or sign-in block.'
 +    : mode === 'Silent' ? 'No toolkit windows. Installer windows and Intune notifications are controlled separately.'
++    : path === 'local' && mode === 'Auto' ? 'For this custom deployment, the local packager does not support Ask when needed and defaults to Silent.'
 +    : path === 'local' ? 'No toolkit questions. This local packager does not generate status windows or custom messages.'
 +    : mode === 'NonInteractive' ? 'No close-app, postponement or custom-message questions. Enabled status windows and restart countdowns can still appear.'
 +    : 'The toolkit checks the signed-in session and running apps. It may ask staff or run silently; the installer does not choose this mode.';
-+  if (path === 'local' && mode === 'Auto') staff = 'Saved automatic mode is not supported by this local generator: its script currently defaults to Silent.';
 +  return { mode, known, automatic, visible, welcome, processes, enabledMessages, enabledNotifications, deferral, background, staff,
++    localPolicy: path === 'local' ? 'For automatic updates, the local packager can offer postponement when the installation policy allows it. That policy uses a day limit, not a postponement count.' : null,
 +    progress: visible && config.progressDialog?.enabled,
 +    notifications: visible && enabledNotifications > 0,
 +    messages: automatic && enabledMessages > 0,
@@ -5367,10 +5738,10 @@ index 000000000..b0ac10ef1
 +}
 diff --git a/components/hrm/EditAssignments.test.ts b/components/hrm/EditAssignments.test.ts
 new file mode 100644
-index 000000000..6c3d4b39c
+index 000000000..5c421277d
 --- /dev/null
 +++ b/components/hrm/EditAssignments.test.ts
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,167 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -5379,7 +5750,7 @@ index 000000000..6c3d4b39c
 +import type { GraphAssignment } from '@/lib/hrm/duplicates';
 +vi.mock('@/hooks/useMicrosoftAuth', () => ({ useMicrosoftAuth: () => ({ getAccessToken: async () => 'fixture' }) }));
 +vi.mock('@/hooks/useMspOptional', () => ({ useMspOptional: () => ({ isMspUser: true, selectedTenantId: 'customer' }) }));
-+vi.mock('@/hooks/use-inventory', () => ({ useAppDetails: () => ({ data: null }) }));
++vi.mock('@/hooks/use-inventory', () => ({ useAppDetails: () => ({ data: { app: { displayName: 'Fixture', assignments: rows, assignmentGroupNames: names } } }) }));
 +vi.mock('./PilotGroupPicker', () => ({ PilotGroupPicker: (props: { onSelect: (value: unknown) => void; disabled: boolean; tenantId: string }) => createElement('button', { disabled: props.disabled, onClick: () => props.onSelect({ id: 'group', displayName: 'Selected group' }) }, `Choose group in ${props.tenantId}`) }));
 +import { AssignmentEditor, EditAssignments } from './EditAssignments';
 +(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -5505,6 +5876,26 @@ index 000000000..6c3d4b39c
 +  expect(text).toContain('Exclusions, Uninstall groups and groups that come from another assignment can only be changed in Intune.');
 +});
 +
++it('keeps a reviewed change when closing is declined and clears the unload warning on discard', async () => {
++  const confirm = vi.fn(() => false);
++  vi.stubGlobal('confirm', confirm);
++  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(EditAssignments, { appId: 'app' }))));
++  await click('Edit groups');
++  const unload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
++  expect(unload()).toBe(true);
++  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Remove Pilot computers"]')!.click());
++  const close = [...document.querySelectorAll('button')].find(b => b.textContent === 'Close')!;
++  await act(async () => close.click());
++  expect(confirm).toHaveBeenCalledOnce();
++  expect(document.querySelector('[aria-label="Change review"]')).not.toBeNull();
++  expect(unload()).toBe(false);
++  confirm.mockReturnValue(true);
++  await act(async () => close.click());
++  expect(document.querySelector('[role="dialog"]')).toBeNull();
++  expect(unload()).toBe(true);
++  expect(calls).toHaveLength(1);
++});
++
 +it('calls onSaved after a successful save and supports controlled open mode on EditAssignments', async () => {
 +  const onSaved = vi.fn();
 +  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(AssignmentEditor, { appId: 'app', tenantId: 'customer', rows, names, onSaved }))));
@@ -5520,11 +5911,12 @@ index 000000000..6c3d4b39c
 +});
 diff --git a/components/hrm/EditAssignments.tsx b/components/hrm/EditAssignments.tsx
 new file mode 100644
-index 000000000..9048a082b
+index 000000000..ff9224377
 --- /dev/null
 +++ b/components/hrm/EditAssignments.tsx
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,184 @@
 +'use client';
++import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 +import { useEffect, useRef, useState } from 'react';
 +import { useQueryClient } from '@tanstack/react-query';
 +import { useMicrosoftAuth } from '@/hooks/useMicrosoftAuth';
@@ -5555,32 +5947,45 @@ index 000000000..9048a082b
 +  const { isMspUser, selectedTenantId } = useMspOptional();
 +  const tenantId = isMspUser ? selectedTenantId : null;
 +  const [openState, setOpenState] = useState(false);
++  const [dirty, setDirty] = useState(false);
++  const [busy, setBusy] = useState(false);
 +  const controlled = openProp !== undefined;
 +  const open = controlled ? openProp : openState;
-+  const setOpen = (value: boolean) => { if (controlled) onOpenChange?.(value); else setOpenState(value); };
++  const setOpen = (value: boolean) => {
++    if (!value && (busy || (dirty && !window.confirm('Discard unsaved group changes?')))) return;
++    if (controlled) onOpenChange?.(value); else setOpenState(value);
++  };
 +  return <Dialog open={open} onOpenChange={setOpen}>
 +    {!controlled && <DialogTrigger asChild><Button size="sm" variant="outline">{EDIT_GROUPS}</Button></DialogTrigger>}
-+    <DialogContent side="right" onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus(); }}>
++    <DialogContent side="right" hideCloseButton={busy} onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus(); }}>
 +      <DialogHeader className="pr-12">
 +        <DialogTitle>{EDIT_GROUPS}</DialogTitle>
 +        <DialogDescription>Review one change at a time before saving it to Intune. No new package is made.</DialogDescription>
 +      </DialogHeader>
 +      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-+        {open && <LiveEditor key={`${appId}:${tenantId}`} appId={appId} tenantId={tenantId} onSaved={onSaved} />}
++        {open && <LiveEditor key={`${appId}:${tenantId}`} appId={appId} tenantId={tenantId} onSaved={onSaved} onDirtyChange={setDirty} onBusyChange={setBusy} />}
 +      </div>
 +    </DialogContent>
 +  </Dialog>;
 +}
-+function LiveEditor({ appId, tenantId, onSaved }: { appId: string; tenantId?: string | null; onSaved?: () => void }) {
++interface EditorProps {
++  appId: string;
++  tenantId?: string | null;
++  onSaved?: () => void;
++  onDirtyChange?: (dirty: boolean) => void;
++  onBusyChange?: (busy: boolean) => void;
++}
++function LiveEditor(props: EditorProps) {
++  const { appId } = props;
 +  const details = useAppDetails(appId);
 +  const app = details.data?.app;
 +  if (!app) return details.error ? <p role="alert" className="text-sm text-status-error">Could not read this app&apos;s groups from Intune. Close this panel and try again.</p> : <p role="status" className="text-sm text-text-secondary">Reading the groups from Intune…</p>;
-+  if (!app.assignments) return <p role="alert">Groups unavailable. Refresh Apps before editing.</p>;
-+  return <AssignmentEditor appId={appId} tenantId={tenantId} rows={app.assignments as unknown as GraphAssignment[]}
-+    appLabel={`${app.displayName} · ${app.displayVersion || 'Version unavailable'}`} names={app.assignmentGroupNames ?? {}} onSaved={onSaved} />;
++  if (!app.assignments) return <p role="alert">Groups unavailable. Refresh Intune apps before editing.</p>;
++  return <AssignmentEditor {...props} rows={app.assignments as unknown as GraphAssignment[]}
++    appLabel={`${app.displayName} · ${app.displayVersion || 'Version unavailable'}`} names={app.assignmentGroupNames ?? {}} />;
 +}
 +
-+export function AssignmentEditor({ appId, appLabel, tenantId, rows = [], names = {}, onSaved }: { appId: string; appLabel?: string; tenantId?: string | null; rows?: GraphAssignment[]; names?: Record<string, string>; onSaved?: () => void }) {
++export function AssignmentEditor({ appId, appLabel, tenantId, rows = [], names = {}, onSaved, onDirtyChange, onBusyChange }: EditorProps & { appLabel?: string; rows?: GraphAssignment[]; names?: Record<string, string> }) {
 +  const { getAccessToken } = useMicrosoftAuth();
 +  const client = useQueryClient();
 +  const [group, setGroup] = useState<PilotGroupSelection | null>(null);
@@ -5594,6 +5999,16 @@ index 000000000..9048a082b
 +  const [message, setMessage] = useState('');
 +  const reviewPanel = useRef<HTMLElement>(null);
 +  const trigger = useRef<HTMLElement | null>(null);
++  const dirty = !!group || intent !== 'required' || !!pending;
++  useUnsavedChanges(dirty || busy);
++  useEffect(() => {
++    onDirtyChange?.(dirty);
++    onBusyChange?.(busy);
++    return () => {
++      onDirtyChange?.(false);
++      onBusyChange?.(false);
++    };
++  }, [dirty, busy, onDirtyChange, onBusyChange]);
 +  useEffect(() => {
 +    if (review) reviewPanel.current?.focus();
 +  }, [review]);
@@ -5613,7 +6028,8 @@ index 000000000..9048a082b
 +        setPending(change); setReview(data.review); setConfirmNoGroups(false);
 +        if (data.alreadyAssigned) setMessage('This group is already on the app with this choice. Saving changes nothing.');
 +      } else {
-+        reset(); setGroup(null);
++        reset();
++        if (change.change === 'add') { setGroup(null); setIntent('required'); }
 +        setMessage(data.alreadyAssigned || data.alreadyDone ? 'Intune already has this change. Nothing else was changed.' : 'Saved to Intune.');
 +        await client.invalidateQueries({ queryKey: ['inventory'] });
 +        await client.invalidateQueries({ queryKey: ['hrm', 'app-insights'] });
@@ -7014,4 +7430,20 @@ index 000000000..327de71d5
 +    }
 +  }
 +  return <AppWorkspace appId={appId} inventoryHref={query.size ? `${INVENTORY_PATH}?${query}` : INVENTORY_PATH} />;
++}
+diff --git a/hooks/useUnsavedChanges.ts b/hooks/useUnsavedChanges.ts
+new file mode 100644
+index 000000000..cafc6ad09
+--- /dev/null
++++ b/hooks/useUnsavedChanges.ts
+@@ -0,0 +1,10 @@
++import { useEffect } from 'react';
++
++export function useUnsavedChanges(active: boolean) {
++  useEffect(() => {
++    if (!active) return;
++    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
++    window.addEventListener('beforeunload', warn);
++    return () => window.removeEventListener('beforeunload', warn);
++  }, [active]);
 +}
