@@ -3236,7 +3236,7 @@ index f1120662d..3f101b663 100644
              </div>
            )}
 diff --git a/components/CartItemConfig.advanced.test.ts b/components/CartItemConfig.advanced.test.ts
-index 67179d7a2..e8a3db3fa 100644
+index 67179d7a2..485b53160 100644
 --- a/components/CartItemConfig.advanced.test.ts
 +++ b/components/CartItemConfig.advanced.test.ts
 @@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -3258,10 +3258,42 @@ index 67179d7a2..e8a3db3fa 100644
  const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
-@@ -46,6 +47,42 @@ const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(
+@@ -46,6 +47,74 @@ const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(
  const descriptionField = () => document.querySelector<HTMLTextAreaElement>('#cart-description-override')!;
  
  describe('cart item advanced options (#162)', () => {
++  it('saves a new interactive postponement as one day with quiet retries', async () => {
++    const cart = item();
++    cart.psadtConfig.deployMode = 'Auto';
++    await render(cart);
++    await act(async () => button('Postponement').click());
++    const toggle = [...document.querySelectorAll<HTMLButtonElement>('button[role="switch"]')].find(b => document.getElementById(b.getAttribute('aria-labelledby')!)?.textContent === 'Let staff postpone the install')!;
++    await act(async () => toggle.click());
++    expect(document.querySelector<HTMLInputElement>('#cart-defer-days')?.value).toBe('1');
++    expect(document.querySelector('#cart-defer-count')).toBeNull();
++    expect(document.body.textContent).toContain('4 hours');
++    await act(async () => button('Switch from days only').click());
++    expect(document.body.textContent).not.toContain('4 hours');
++    await act(async () => button('Use days only with quiet retries').click());
++    expect(document.querySelector('#cart-defer-count')).toBeNull();
++    await save();
++    expect(useCartStore.getState().items[0]).toMatchObject({ psadtConfig: { allowDefer: true, deferByDaysOnly: true, deferDays: 1, closeCountdown: 300 } });
++  });
++  it('requires a day-only limit and clears the packaging placeholder when staff postponement is disabled', async () => {
++    const cart = item();
++    cart.psadtConfig = { ...cart.psadtConfig, deployMode: 'Auto', allowDefer: true, deferByDaysOnly: true, deferDays: 3, deferTimes: 1000 };
++    await render(cart);
++    await act(async () => button('Postponement').click());
++    expect(document.querySelector('#cart-defer-count')).toBeNull();
++    expect(document.querySelector('#cart-defer-date')).toBeNull();
++    await type(document.querySelector<HTMLInputElement>('#cart-defer-days')!, '');
++    await save();
++    expect(document.activeElement?.textContent).toContain('1 to 14 whole days');
++    const toggle = [...document.querySelectorAll<HTMLButtonElement>('button[role="switch"]')].find(b => document.getElementById(b.getAttribute('aria-labelledby')!)?.textContent === 'Let staff postpone the install')!;
++    await act(async () => toggle.click());
++    await save();
++    expect(useCartStore.getState().items[0]).toMatchObject({ psadtConfig: { allowDefer: false, deferByDaysOnly: false, deferTimes: 3 } });
++  });
 +  it('focuses the conflicting deadline explanation and keeps the saved draft unchanged', async () => {
 +    const cart = item();
 +    cart.psadtConfig = { ...cart.psadtConfig, deployMode: 'Auto', allowDefer: true, deferDays: 3, deferDeadline: '2027-01-03' };
@@ -3367,7 +3399,7 @@ index cfc35553c..4a0da91f6 100644
    });
  });
 diff --git a/components/CartItemConfig.tsx b/components/CartItemConfig.tsx
-index 68bc640bf..dd51930d1 100644
+index 68bc640bf..6cd1f891e 100644
 --- a/components/CartItemConfig.tsx
 +++ b/components/CartItemConfig.tsx
 @@ -1,6 +1,15 @@
@@ -3377,11 +3409,11 @@ index 68bc640bf..dd51930d1 100644
 +import { StartupInstallChoice } from '@/components/hrm/StartupInstallChoice';
 +import { startupInstallationProblem } from '@/lib/hrm/startup-installation';
 +import { settingsSummaries } from '@/lib/hrm/settings-summary';
-+import { installExperience, installSettingsProblem } from '@/lib/hrm/install-experience';
++import { installExperience, installSettingsProblem, updateInstallConfig } from '@/lib/hrm/install-experience';
 +import { usePackagingCapabilities } from '@/hooks/usePackagingCapabilities';
 +import { deployDatesForm, deployFormProblems } from '@/lib/hrm/deploy-dates';
 +import { hasUpdateOnly } from '@/lib/assignment-intents';
-+import { InstallExperienceSummary, ToolkitModePicker } from '@/components/hrm/InstallExperienceSummary';
++import { InstallExperienceSummary, PostponementLimits, ToolkitModePicker } from '@/components/hrm/InstallExperienceSummary';
 +
 +import { useEffect, useId, useRef, useState } from 'react';
  import {
@@ -3428,7 +3460,15 @@ index 68bc640bf..dd51930d1 100644
    const [processesError, setProcessesError] = useState<string | null>(null);
  
    const modalRef = useFocusTrap<HTMLDivElement>();
-@@ -181,7 +207,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -174,14 +200,14 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+   }, []);
+
+   const updateConfig = (updates: Partial<PSADTConfig>) => {
+-    setConfig((prev) => ({ ...prev, ...updates }));
++    setConfig((prev) => updateInstallConfig(prev, updates));
+   };
+
+   const addProcess = () => {
      setConfig((prev) => ({
        ...prev,
        processesToClose: [
@@ -3911,7 +3951,7 @@ index 68bc640bf..dd51930d1 100644
                        value={config.windowLocation || 'Default'}
                        onChange={(e) => updateConfig({ windowLocation: e.target.value as DialogPosition })}
                        className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-@@ -701,139 +790,351 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -701,136 +790,305 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                        <option value="Center">Center</option>
                        <option value="Top">Top</option>
                        <option value="Bottom">Bottom</option>
@@ -4076,21 +4116,6 @@ index 68bc640bf..dd51930d1 100644
 -                      progressDialog: { ...config.progressDialog, enabled: checked }
 -                    })}
 -                  />
--
--                  {config.progressDialog?.enabled && (
--                    <div className="ml-6 border-l-2 border-overlay/15 pl-4 space-y-4">
--                      <div>
--                        <label className="block text-sm font-medium text-text-secondary mb-2">
--                          Status message (optional)
--                        </label>
--                        <input
--                          type="text"
--                          value={config.progressDialog?.statusMessage || ''}
--                          onChange={(e) => updateConfig({
--                            progressDialog: { ...config.progressDialog, enabled: true, statusMessage: e.target.value || undefined }
--                          })}
--                          placeholder="Installing application..."
--                          className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
 +                  {/* Custom Description */}
 +                  <div>
 +                    <label htmlFor="cart-description-override" className="block text-sm font-medium text-text-secondary mb-2">
@@ -4108,7 +4133,18 @@ index 68bc640bf..dd51930d1 100644
 +                      Shown in Intune and the Company Portal. Leave empty to keep the current description.
 +                    </p>
 +                  </div>
-+
+
+-                  {config.progressDialog?.enabled && (
+-                    <div className="ml-6 border-l-2 border-overlay/15 pl-4 space-y-4">
+-                      <div>
+-                        <label className="block text-sm font-medium text-text-secondary mb-2">
+-                          Status message (optional)
+-                        </label>
+-                        <input
+-                          type="text"
+-                          value={config.progressDialog?.statusMessage || ''}
+-                          onChange={(e) => updateConfig({
+-                            progressDialog: { ...config.progressDialog, enabled: true, statusMessage: e.target.value || undefined }
 +                  {/* Custom Install Command */}
 +                  <div>
 +                    <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -4282,55 +4318,12 @@ index 68bc640bf..dd51930d1 100644
 +                <div className="space-y-4">
 +                  <ToggleOption
 +                    label="Let staff postpone the install"
-+                    description="Offer postponement when the toolkit runs interactively. Use a day limit or a date deadline; a count can also limit attempts."
++                    description="With the default settings, turning on postponement starts with 1 day. Saved limits stay unchanged."
 +                    checked={config.allowDefer}
 +                    onChange={(checked) => updateConfig({ allowDefer: checked })}
 +                  />
 +
-+                  {config.allowDefer && (
-+                    <div className="ml-6 border-l-2 border-overlay/15 pl-4 space-y-4">
-+                      {!config.deferByDaysOnly && <div>
-+                        <label htmlFor="cart-defer-count" className="block text-sm font-medium text-text-secondary mb-2">
-+                          Maximum postponements
-+                        </label>
-+                        <input id="cart-defer-count"
-+                          type="number"
-+                          min="0"
-+                          max="1000"
-+                          value={config.deferTimes ?? 3}
-+                          onChange={(e) => updateConfig({ deferTimes: Number.isNaN(parseInt(e.target.value)) ? 3 : parseInt(e.target.value) })}
-+                          className="w-24 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-+                        />
-+                      </div>}
-+                      <div>
-+                        <label htmlFor="cart-defer-days" className="block text-sm font-medium text-text-secondary mb-2">
-+                          Deferral days limit (optional)
-+                        </label>
-+                        <input id="cart-defer-days"
-+                          type="number"
-+                          min="1"
-+                          max="365"
-+                          value={config.deferDays || ''}
-+                          onChange={(e) => updateConfig({ deferDays: e.target.value ? parseInt(e.target.value) : undefined })}
-+                          placeholder="No limit"
-+                          className="w-24 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-+                        />
-+                      </div>
-+                      <div>
-+                        <label htmlFor="cart-defer-date" className="block text-sm font-medium text-text-secondary mb-2">
-+                          Deferral deadline (optional)
-+                        </label>
-+                        <input id="cart-defer-date"
-+                          type="date"
-+                          value={config.deferDeadline || ''}
-+                          onChange={(e) => updateConfig({ deferDeadline: e.target.value || undefined })}
-+                          className="px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-+                        />
-+                        <p className="mt-1 text-xs text-text-muted">A date-only deadline expires at the start of that date on each computer.</p>
-+                      </div>
-+
-+                    </div>
-+                  )}
++                  {config.allowDefer && <PostponementLimits config={config} updateConfig={updateConfig} prefix="cart" />}
 +                </div>
 +              </ConfigSection>}
 +              {/* Progress & Notifications (win32 only) */}
@@ -4362,13 +4355,10 @@ index 68bc640bf..dd51930d1 100644
 +                          value={config.progressDialog?.statusMessage || ''}
 +                          onChange={(e) => updateConfig({
 +                            progressDialog: { ...config.progressDialog, enabled: true, statusMessage: e.target.value || undefined }
-+                          })}
-+                          placeholder="Installing application..."
-+                          className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-                         />
-                       </div>
-                       <div>
-@@ -849,7 +1150,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+                           })}
+                           placeholder="Installing application..."
+                           className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
+@@ -849,7 +1107,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                          >
                            <option value="Default">Default</option>
                            <option value="Center">Center</option>
@@ -4377,7 +4367,7 @@ index 68bc640bf..dd51930d1 100644
                          </select>
                        </div>
                      </div>
-@@ -956,10 +1257,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -956,10 +1214,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                    </div>
                  </div>
                </ConfigSection>}
@@ -4391,7 +4381,7 @@ index 68bc640bf..dd51930d1 100644
                  icon={<MessageSquare className="w-4 h-4" />}
                  expanded={expandedSection === 'prompts'}
                  onToggle={() => toggleSection('prompts')}
-@@ -1032,10 +1333,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1032,10 +1290,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                                  }}
                                  className="w-full px-2 py-1.5 bg-bg-elevated border border-overlay/15 rounded text-text-primary text-sm"
                                >
@@ -4406,7 +4396,7 @@ index 68bc640bf..dd51930d1 100644
                                </select>
                              </div>
                              <div>
-@@ -1087,7 +1388,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1087,7 +1345,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                            </div>
                            <div className="grid grid-cols-3 gap-2">
                              <div>
@@ -4415,7 +4405,7 @@ index 68bc640bf..dd51930d1 100644
                                <input
                                  type="text"
                                  value={prompt.buttonLeftText || ''}
-@@ -1101,7 +1402,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1101,7 +1359,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                                />
                              </div>
                              <div>
@@ -4424,7 +4414,7 @@ index 68bc640bf..dd51930d1 100644
                                <input
                                  type="text"
                                  value={prompt.buttonMiddleText || ''}
-@@ -1115,7 +1416,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1115,7 +1373,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                                />
                              </div>
                              <div>
@@ -4433,7 +4423,7 @@ index 68bc640bf..dd51930d1 100644
                                <input
                                  type="text"
                                  value={prompt.buttonRightText || ''}
-@@ -1163,18 +1464,18 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1163,18 +1421,18 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                    )}
                  </div>
                </ConfigSection>}
@@ -4457,7 +4447,7 @@ index 68bc640bf..dd51930d1 100644
                      checked={config.restartPrompt?.enabled || false}
                      onChange={(checked) => updateConfig({
                        restartPrompt: { ...config.restartPrompt, enabled: checked, countdownSeconds: config.restartPrompt?.countdownSeconds || 600, countdownNoHideSeconds: config.restartPrompt?.countdownNoHideSeconds || 60 }
-@@ -1206,7 +1507,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1206,7 +1464,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                        </div>
                        <div>
                          <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -4466,7 +4456,7 @@ index 68bc640bf..dd51930d1 100644
                          </label>
                          <div className="flex items-center gap-3">
                            <input
-@@ -1229,123 +1530,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1229,123 +1487,10 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                    )}
                  </div>
                </ConfigSection>}
@@ -4593,7 +4583,7 @@ index 68bc640bf..dd51930d1 100644
                  icon={<Palette className="w-4 h-4" />}
                  expanded={expandedSection === 'branding'}
                  onToggle={() => toggleSection('branding')}
-@@ -1364,18 +1552,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1364,18 +1509,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                      />
                    </div>
  
@@ -4613,7 +4603,7 @@ index 68bc640bf..dd51930d1 100644
  
                    <div>
                      <label className="block text-sm font-medium text-text-secondary mb-2">
-@@ -1392,7 +1569,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1392,7 +1526,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
  
                    <div>
                      <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -4622,7 +4612,7 @@ index 68bc640bf..dd51930d1 100644
                      </label>
                      <input
                        type="text"
-@@ -1446,146 +1623,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1446,146 +1580,8 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                    </div>
                  </div>
                </ConfigSection>}
@@ -4770,7 +4760,7 @@ index 68bc640bf..dd51930d1 100644
              </div>
            </div>
          </div>
-@@ -1613,7 +1652,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1613,7 +1609,7 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
                ) : (
                  <>
                    <Check className="w-4 h-4 mr-2" />
@@ -4779,7 +4769,7 @@ index 68bc640bf..dd51930d1 100644
                  </>
                )}
              </Button>
-@@ -1631,14 +1670,14 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
+@@ -1631,14 +1627,14 @@ export function CartItemConfig({ item, onClose }: CartItemConfigProps) {
              </AlertDialogDescription>
            </AlertDialogHeader>
            <AlertDialogFooter>
@@ -4796,7 +4786,7 @@ index 68bc640bf..dd51930d1 100644
              </AlertDialogAction>
            </AlertDialogFooter>
          </AlertDialogContent>
-@@ -1655,22 +1694,48 @@ interface ConfigSectionProps {
+@@ -1655,22 +1651,48 @@ interface ConfigSectionProps {
    expanded: boolean;
    onToggle: () => void;
    children: React.ReactNode;
@@ -4854,7 +4844,7 @@ index 68bc640bf..dd51930d1 100644
      </div>
    );
  }
-@@ -1683,15 +1748,22 @@ interface ToggleOptionProps {
+@@ -1683,15 +1705,22 @@ interface ToggleOptionProps {
  }
  
  function ToggleOption({ label, description, checked, onChange }: ToggleOptionProps) {
@@ -4882,7 +4872,7 @@ index 68bc640bf..dd51930d1 100644
          >
            <div
              className={cn(
-@@ -1699,12 +1771,12 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
+@@ -1699,12 +1728,12 @@ function ToggleOption({ label, description, checked, onChange }: ToggleOptionPro
                checked ? 'translate-x-5' : 'translate-x-1'
              )}
            />
@@ -5451,7 +5441,7 @@ index f08f394ac..2336759bb 100644
      await act(async () => add.click());
      expect(useCartStore.getState().items).toEqual([]);
 diff --git a/components/PackageConfig.tsx b/components/PackageConfig.tsx
-index eea1131fe..85fc1a691 100644
+index eea1131fe..e654d409b 100644
 --- a/components/PackageConfig.tsx
 +++ b/components/PackageConfig.tsx
 @@ -1,5 +1,14 @@
@@ -5460,11 +5450,11 @@ index eea1131fe..85fc1a691 100644
 +import { StartupInstallChoice } from '@/components/hrm/StartupInstallChoice';
 +import { startupInstallationProblem } from '@/lib/hrm/startup-installation';
 +import { settingsSummaries } from '@/lib/hrm/settings-summary';
-+import { installExperience, installSettingsProblem } from '@/lib/hrm/install-experience';
++import { installExperience, installSettingsProblem, updateInstallConfig } from '@/lib/hrm/install-experience';
 +import { usePackagingCapabilities } from '@/hooks/usePackagingCapabilities';
 +import { deployDatesForm, deployFormProblems, stripDeployDates } from '@/lib/hrm/deploy-dates';
 +import { hasUpdateOnly } from '@/lib/assignment-intents';
-+import { InstallExperienceSummary, ToolkitModePicker } from '@/components/hrm/InstallExperienceSummary';
++import { InstallExperienceSummary, PostponementLimits, ToolkitModePicker } from '@/components/hrm/InstallExperienceSummary';
 +
  import { useState, useEffect, useRef, useMemo, useId } from 'react';
  import {
@@ -5668,7 +5658,15 @@ index eea1131fe..85fc1a691 100644
        setSettingsSuccess(true);
        setTimeout(() => onClose(), 1200);
      } catch (err) {
-@@ -598,7 +654,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -591,14 +647,14 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+   };
+
+   const updateConfig = (updates: Partial<PSADTConfig>) => {
+-    setConfig((prev) => ({ ...prev, ...updates }));
++    setConfig((prev) => updateInstallConfig(prev, updates));
+   };
+
+   const addProcess = () => {
      setConfig((prev) => ({
        ...prev,
        processesToClose: [
@@ -6196,7 +6194,7 @@ index eea1131fe..85fc1a691 100644
                        value={config.windowLocation || 'Default'}
                        onChange={(e) => updateConfig({ windowLocation: e.target.value as DialogPosition })}
                        className="w-full px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-@@ -1210,70 +1391,249 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1210,122 +1391,233 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                        <option value="Center">Center</option>
                        <option value="Top">Top</option>
                        <option value="Bottom">Bottom</option>
@@ -6273,6 +6271,21 @@ index eea1131fe..85fc1a691 100644
 -                        <label className="block text-sm font-medium text-text-secondary mb-2">
 -                          Maximum deferrals allowed
 -                        </label>
+-                        <input
+-                          type="number"
+-                          min="1"
+-                          max="99"
+-                          value={config.deferTimes || 3}
+-                          onChange={(e) => updateConfig({ deferTimes: parseInt(e.target.value) || 3 })}
+-                          className="w-24 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
+-                        />
+-                      </div>
+-
+-                      {/* Deferral Days */}
+-                      <div>
+-                        <label className="block text-sm font-medium text-text-secondary mb-2">
+-                          Deferral days limit (optional)
+-                        </label>
 +                  {config.checkDiskSpace && (
 +                    <div className="ml-6 border-l-2 border-overlay/15 pl-4">
 +                      <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -6282,23 +6295,60 @@ index eea1131fe..85fc1a691 100644
                          <input
                            type="number"
                            min="1"
--                          max="99"
--                          value={config.deferTimes || 3}
--                          onChange={(e) => updateConfig({ deferTimes: parseInt(e.target.value) || 3 })}
+-                          max="365"
+-                          value={config.deferDays || ''}
+-                          onChange={(e) => updateConfig({ deferDays: e.target.value ? parseInt(e.target.value) : undefined })}
+-                          placeholder="No limit"
 -                          className="w-24 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
+-                        />
+-                        <p className="text-text-muted text-xs mt-1">Number of days user can defer from first prompt</p>
+-                      </div>
+-
+-                      {/* Deferral Deadline */}
+-                      <div>
+-                        <label className="block text-sm font-medium text-text-secondary mb-2">
+-                          Deferral deadline (optional)
+-                        </label>
+-                        <input
+-                          type="date"
+-                          value={config.deferDeadline || ''}
+-                          onChange={(e) => updateConfig({ deferDeadline: e.target.value || undefined })}
+-                          className="px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
 +                          max="100000"
 +                          value={config.requiredDiskSpace ?? ''}
 +                          onChange={(e) => updateConfig({ requiredDiskSpace: e.target.value ? parseInt(e.target.value) : undefined })}
 +                          placeholder="Auto-detect"
 +                          className="w-32 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
                          />
+-                        <p className="text-text-muted text-xs mt-1">After this date, users cannot defer</p>
+-                      </div>
+-
+-                      {/* Force Close Countdown */}
+-                      <div>
+-                        <label className="block text-sm font-medium text-text-secondary mb-2">
+-                          Force close countdown (optional)
+-                        </label>
+-                        <div className="flex items-center gap-3">
+-                          <input
+-                            type="number"
+-                            min="0"
+-                            max="3600"
+-                            value={config.forceCloseProcessesCountdown || ''}
+-                            onChange={(e) => updateConfig({ forceCloseProcessesCountdown: e.target.value ? parseInt(e.target.value) : undefined })}
+-                            placeholder="Not set"
+-                            className="w-24 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
+-                          />
+-                          <span className="text-text-muted text-sm">seconds</span>
+-                        </div>
+-                        <p className="text-text-muted text-xs mt-1">Forces countdown regardless of deferral settings</p>
 +                        <span className="text-text-muted text-sm">MB</span>
                        </div>
 +                      <p className="text-text-muted text-xs mt-1">Leave empty to use the package source size. This check also runs without toolkit windows.</p>
-+                    </div>
-+                  )}
-+                </div>
-+              </ConfigSection>}
+                     </div>
+                   )}
+                 </div>
+               </ConfigSection>}
+-
 +              {/* Advanced (advanced only, win32 only) */}
 +              {!isStoreApp && (visibleSections === null || visibleSections.includes('advanced')) && <ConfigSection
 +                summary={summaries.advanced}
@@ -6324,10 +6374,7 @@ index eea1131fe..85fc1a691 100644
 +                      Shown in Intune and the Company Portal. Leave empty to use the default description.
 +                    </p>
 +                  </div>
- 
--                      {/* Deferral Days */}
--                      <div>
--                        <label className="block text-sm font-medium text-text-secondary mb-2">
++
 +                  {/* Custom Install Command */}
 +                  <div>
 +                    <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -6454,89 +6501,14 @@ index eea1131fe..85fc1a691 100644
 +                  {/* Allow Deferral Toggle */}
 +                  <ToggleOption
 +                    label="Let staff postpone the install"
-+                    description="Offer postponement when the toolkit runs interactively. Use a day limit or a date deadline; a count can also limit attempts."
++                    description="With the default settings, turning on postponement starts with 1 day. Saved limits stay unchanged."
 +                    checked={config.allowDefer}
 +                    onChange={(checked) => updateConfig({ allowDefer: checked })}
 +                  />
 +
-+                  {config.allowDefer && (
-+                    <div className="ml-6 border-l-2 border-overlay/15 pl-4 space-y-4">
-+                      {/* Maximum Deferrals */}
-+                      {!config.deferByDaysOnly && <div>
-+                        <label htmlFor="package-defer-count" className="block text-sm font-medium text-text-secondary mb-2">
-+                          Maximum postponements
-+                        </label>
-+                        <input id="package-defer-count"
-+                          type="number"
-+                          min="0"
-+                          max="1000"
-+                          value={config.deferTimes ?? 3}
-+                          onChange={(e) => updateConfig({ deferTimes: Number.isNaN(parseInt(e.target.value)) ? 3 : parseInt(e.target.value) })}
-+                          className="w-24 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-+                        />
-+                      </div>}
-+
-+                      {/* Deferral Days */}
-+                      <div>
-+                        <label htmlFor="package-defer-days" className="block text-sm font-medium text-text-secondary mb-2">
-                           Deferral days limit (optional)
-                         </label>
--                        <input
-+                        <input id="package-defer-days"
-                           type="number"
-                           min="1"
-                           max="365"
-@@ -1282,50 +1642,35 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
-                           placeholder="No limit"
-                           className="w-24 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-                         />
--                        <p className="text-text-muted text-xs mt-1">Number of days user can defer from first prompt</p>
-+                        <p className="text-text-muted text-xs mt-1">Days staff can keep postponing after the first prompt</p>
-                       </div>
- 
-                       {/* Deferral Deadline */}
-                       <div>
--                        <label className="block text-sm font-medium text-text-secondary mb-2">
-+                        <label htmlFor="package-defer-date" className="block text-sm font-medium text-text-secondary mb-2">
-                           Deferral deadline (optional)
-                         </label>
--                        <input
-+                        <input id="package-defer-date"
-                           type="date"
-                           value={config.deferDeadline || ''}
-                           onChange={(e) => updateConfig({ deferDeadline: e.target.value || undefined })}
-                           className="px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
-                         />
--                        <p className="text-text-muted text-xs mt-1">After this date, users cannot defer</p>
-+                        <p className="mt-1 text-xs text-text-muted">A date-only deadline expires at the start of that date on each computer.</p>
-+                        <p className="text-text-muted text-xs mt-1">After this date, staff can't postpone</p>
-                       </div>
- 
-                       {/* Force Close Countdown */}
--                      <div>
--                        <label className="block text-sm font-medium text-text-secondary mb-2">
--                          Force close countdown (optional)
--                        </label>
--                        <div className="flex items-center gap-3">
--                          <input
--                            type="number"
--                            min="0"
--                            max="3600"
--                            value={config.forceCloseProcessesCountdown || ''}
--                            onChange={(e) => updateConfig({ forceCloseProcessesCountdown: e.target.value ? parseInt(e.target.value) : undefined })}
--                            placeholder="Not set"
--                            className="w-24 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
--                          />
--                          <span className="text-text-muted text-sm">seconds</span>
--                        </div>
-+
-                         <p className="text-text-muted text-xs mt-1">Forces countdown regardless of deferral settings</p>
--                      </div>
-                     </div>
-                   )}
-                 </div>
-               </ConfigSection>}
--
++                  {config.allowDefer && <PostponementLimits config={config} updateConfig={updateConfig} prefix="package" />}
++                </div>
++              </ConfigSection>}
                {/* Progress & Notifications (advanced only, win32 only) */}
 -              {!isStoreApp && (visibleSections === null || visibleSections.includes('progress')) && <ConfigSection
 -                title="Progress & Notifications"
@@ -6546,7 +6518,7 @@ index eea1131fe..85fc1a691 100644
                  icon={<Bell className="w-4 h-4" />}
                  expanded={expandedSection === 'progress'}
                  onToggle={() => toggleSection('progress')}
-@@ -1370,7 +1715,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1370,7 +1662,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                          >
                            <option value="Default">Default</option>
                            <option value="Center">Center</option>
@@ -6555,7 +6527,7 @@ index eea1131fe..85fc1a691 100644
                          </select>
                        </div>
                      </div>
-@@ -1477,10 +1822,10 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1477,10 +1769,10 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    </div>
                  </div>
                </ConfigSection>}
@@ -6569,7 +6541,7 @@ index eea1131fe..85fc1a691 100644
                  icon={<MessageSquare className="w-4 h-4" />}
                  expanded={expandedSection === 'prompts'}
                  onToggle={() => toggleSection('prompts')}
-@@ -1507,7 +1852,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1507,7 +1799,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                        className="text-accent-cyan hover:text-accent-cyan-dim text-sm flex items-center gap-1"
                      >
                        <Plus className="w-4 h-4" />
@@ -6578,7 +6550,7 @@ index eea1131fe..85fc1a691 100644
                      </button>
                    </div>
  
-@@ -1553,10 +1898,10 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1553,10 +1845,10 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                                  }}
                                  className="w-full px-2 py-1.5 bg-bg-elevated border border-overlay/15 rounded text-text-primary text-sm"
                                >
@@ -6593,7 +6565,7 @@ index eea1131fe..85fc1a691 100644
                                </select>
                              </div>
                              <div>
-@@ -1608,7 +1953,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1608,7 +1900,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                            </div>
                            <div className="grid grid-cols-3 gap-2">
                              <div>
@@ -6602,7 +6574,7 @@ index eea1131fe..85fc1a691 100644
                                <input
                                  type="text"
                                  value={prompt.buttonLeftText || ''}
-@@ -1622,7 +1967,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1622,7 +1914,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                                />
                              </div>
                              <div>
@@ -6611,7 +6583,7 @@ index eea1131fe..85fc1a691 100644
                                <input
                                  type="text"
                                  value={prompt.buttonMiddleText || ''}
-@@ -1636,7 +1981,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1636,7 +1928,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                                />
                              </div>
                              <div>
@@ -6620,7 +6592,7 @@ index eea1131fe..85fc1a691 100644
                                <input
                                  type="text"
                                  value={prompt.buttonRightText || ''}
-@@ -1684,18 +2029,18 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1684,18 +1976,18 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    )}
                  </div>
                </ConfigSection>}
@@ -6644,7 +6616,7 @@ index eea1131fe..85fc1a691 100644
                      checked={config.restartPrompt?.enabled || false}
                      onChange={(checked) => updateConfig({
                        restartPrompt: { ...config.restartPrompt, enabled: checked, countdownSeconds: config.restartPrompt?.countdownSeconds || 600, countdownNoHideSeconds: config.restartPrompt?.countdownNoHideSeconds || 60 }
-@@ -1728,7 +2073,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1728,7 +2020,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                        </div>
                        <div>
                          <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -6653,17 +6625,16 @@ index eea1131fe..85fc1a691 100644
                          </label>
                          <div className="flex items-center gap-3">
                            <input
-@@ -1746,204 +2091,16 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1746,204 +2038,16 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                              {config.restartPrompt?.countdownNoHideSeconds || 60}s
                            </span>
                          </div>
 -                        <p className="text-text-muted text-xs mt-1">Time before restart when user cannot dismiss the dialog</p>
-+                        <p className="text-text-muted text-xs mt-1">Time before the restart when staff can't close the dialog</p>
-                       </div>
-                     </div>
-                   )}
-                 </div>
-               </ConfigSection>}
+-                      </div>
+-                    </div>
+-                  )}
+-                </div>
+-              </ConfigSection>}
 -
 -              {/* Disk Space Check (advanced only, win32 only) */}
 -              {!isStoreApp && (visibleSections === null || visibleSections.includes('diskspace')) && <ConfigSection
@@ -6696,12 +6667,13 @@ index eea1131fe..85fc1a691 100644
 -                          className="w-32 px-3 py-2 bg-bg-elevated border border-overlay/15 rounded-lg text-text-primary text-sm"
 -                        />
 -                        <span className="text-text-muted text-sm">MB</span>
--                      </div>
++                        <p className="text-text-muted text-xs mt-1">Time before the restart when staff can't close the dialog</p>
+                       </div>
 -                      <p className="text-text-muted text-xs mt-1">Leave empty to auto-detect from installer size</p>
--                    </div>
--                  )}
--                </div>
--              </ConfigSection>}
+                     </div>
+                   )}
+                 </div>
+               </ConfigSection>}
 -
 -              {/* Detection Rules (quick + advanced, win32 only) */}
 -              {!isStoreApp && (visibleSections === null || visibleSections.includes('detection')) && <ConfigSection
@@ -6862,7 +6834,7 @@ index eea1131fe..85fc1a691 100644
                  icon={<Palette className="w-4 h-4" />}
                  expanded={expandedSection === 'branding'}
                  onToggle={() => toggleSection('branding')}
-@@ -1962,18 +2119,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1962,18 +2066,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                      />
                    </div>
  
@@ -6882,7 +6854,7 @@ index eea1131fe..85fc1a691 100644
  
                    <div>
                      <label className="block text-sm font-medium text-text-secondary mb-2">
-@@ -1990,7 +2136,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -1990,7 +2083,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
  
                    <div>
                      <label className="block text-sm font-medium text-text-secondary mb-2">
@@ -6891,7 +6863,7 @@ index eea1131fe..85fc1a691 100644
                      </label>
                      <input
                        type="text"
-@@ -2044,140 +2190,8 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2044,140 +2137,8 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    </div>
                  </div>
                </ConfigSection>}
@@ -7033,7 +7005,7 @@ index eea1131fe..85fc1a691 100644
  
              </div>
            </div>
-@@ -2193,7 +2207,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2193,7 +2154,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
            {settingsSuccess && (
              <div className="flex items-center gap-2 p-2 bg-green-500/10 border border-green-500/20 rounded-lg text-sm text-green-400">
                <Check className="w-4 h-4" />
@@ -7042,7 +7014,7 @@ index eea1131fe..85fc1a691 100644
              </div>
            )}
            {settingsError && (
-@@ -2204,11 +2218,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2204,11 +2165,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
            )}
            {canUpdateSettings ? (
              <div className="space-y-2">
@@ -7055,7 +7027,7 @@ index eea1131fe..85fc1a691 100644
                <div className="flex gap-3">
                  <Button
                    onClick={handleUpdateSettings}
-@@ -2223,17 +2233,17 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2223,17 +2180,17 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    {isUpdating ? (
                      <>
                        <Loader2 className="w-5 h-5 mr-2 animate-spin" />
@@ -7076,7 +7048,7 @@ index eea1131fe..85fc1a691 100644
                      </>
                    )}
                  </Button>
-@@ -2255,7 +2265,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2255,7 +2212,7 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                    ) : (
                      <>
                        <RefreshCw className="w-5 h-5 mr-2" />
@@ -7085,7 +7057,7 @@ index eea1131fe..85fc1a691 100644
                      </>
                    )}
                  </Button>
-@@ -2275,19 +2285,19 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2275,19 +2232,19 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
                {isAddingToCart ? (
                  <>
                    <Loader2 className="w-5 h-5 mr-2 animate-spin" />
@@ -7108,7 +7080,7 @@ index eea1131fe..85fc1a691 100644
                  </>
                )}
              </Button>
-@@ -2305,14 +2315,14 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
+@@ -2305,14 +2262,14 @@ export function PackageConfig({ package: pkg, installers, versions = [], onClose
              </AlertDialogDescription>
            </AlertDialogHeader>
            <AlertDialogFooter>
@@ -7125,7 +7097,7 @@ index eea1131fe..85fc1a691 100644
              </AlertDialogAction>
            </AlertDialogFooter>
          </AlertDialogContent>
-@@ -2329,30 +2339,45 @@ interface ConfigSectionProps {
+@@ -2329,30 +2286,45 @@ interface ConfigSectionProps {
    expanded: boolean;
    onToggle: () => void;
    children: React.ReactNode;
@@ -7180,7 +7152,7 @@ index eea1131fe..85fc1a691 100644
            {children}
          </div>
        )}
-@@ -2466,7 +2491,7 @@ function DetectionRuleDisplay({ rule }: { rule: DetectionRule }) {
+@@ -2466,7 +2438,7 @@ function DetectionRuleDisplay({ rule }: { rule: DetectionRule }) {
        <div className="space-y-1 text-xs">
          {m.productCode && (
            <div className="flex gap-2">
@@ -8993,7 +8965,7 @@ index 000000000..edc84bf3a
 +});
 diff --git a/lib/hrm/deploy-review.ts b/lib/hrm/deploy-review.ts
 new file mode 100644
-index 000000000..cc810ea9d
+index 000000000..f1b3d81f4
 --- /dev/null
 +++ b/lib/hrm/deploy-review.ts
 @@ -0,0 +1,121 @@
@@ -9074,7 +9046,7 @@ index 000000000..cc810ea9d
 +      id: item.id, title: item.displayName,
 +      action: `Adds it to Intune only to uninstall "${removal.discoveredName}"`,
 +      groups: describeAssignments(assignments),
-+      install: `Computers in these groups uninstall "${removal.discoveredName}". Nothing is installed. Apps shows how many still have it.`,
++      install: `Computers in these groups uninstall "${removal.discoveredName}". Nothing is installed. Intune apps shows how many still have it.`,
 +      updates: 'Updates: Ignore',
 +      warnings: removalGroupProblems(assignments),
 +    };
@@ -9100,7 +9072,7 @@ index 000000000..cc810ea9d
 +    action = `Replaces ${targets.join(', ')} in Intune`;
 +  } else if (item.forceCreate) {
 +    action = 'Adds another copy to Intune';
-+    warnings.push('Intune will have two copies of this app. Later, press Keep this copy in Apps to pick one.');
++    warnings.push('Intune will have two copies of this app. Later, press Keep this copy in Intune apps to pick one.');
 +  } else action = 'Adds it to Intune';
 +
 +  const row: ReviewRow = { id: item.id, title: `${item.displayName}${version}`, action, groups: takesCurrentGroups ? 'The groups the current copy has in Intune' : describeAssignments(assignments), warnings };
