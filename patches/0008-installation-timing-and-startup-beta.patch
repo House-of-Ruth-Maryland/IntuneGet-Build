@@ -1,16 +1,16 @@
 diff --git a/lib/qa/psadt-packager-contract.test.ts b/lib/qa/psadt-packager-contract.test.ts
-index 625a39f23..d9a1b54db 100644
+index 625a39f23..9e04fdcef 100644
 --- a/lib/qa/psadt-packager-contract.test.ts
 +++ b/lib/qa/psadt-packager-contract.test.ts
 @@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
  import { describe, expect, it } from 'vitest';
  import { APPLICATION_PACKAGING_ADAPTERS, applyApplicationPackagingAdapter, resolveApplicationUninstallCommand } from '@/lib/packaging-adapters';
  import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
-+import { applyInstallationPolicy } from '@/lib/hrm/installation-policy';
++import { installationPolicyContract } from '@/packager/tests/installation-policy-contract';
  import { generateUninstallCommand } from '@/lib/detection-rules';
  import { CURATED_APPS } from '@/lib/curated-catalog/definitions';
  import { buildCuratedCartItem, curatedWorkflowInput } from '@/lib/curated-catalog/package';
-@@ -311,13 +312,23 @@ const packagerPath = resolve(
+@@ -311,13 +312,17 @@ const packagerPath = resolve(
    '.github/scripts/Create-PSADTPackage.ps1'
  );
 
@@ -24,14 +24,8 @@ index 625a39f23..d9a1b54db 100644
    ]).status === 0;
 +const canRunWindowsPowerShellPackager = process.platform === 'win32' && canRunPowerShellPackager;
 +
-+it.runIf(canRunPowerShellPackager)('generates the automatic day-only postponement policy without a count or stale deadline', () => {
-+  const policy = applyInstallationPolicy({
-+    ...DEFAULT_PSADT_CONFIG, deferDeadline: '2025-01-01', deferTimes: 1,
-+    processesToClose: [{ name: 'Example', description: 'Example' }],
-+  }, { mode: 'prompt', days: 3 });
-+  const script = generateRegistryUninstallPackage('inno', 'Postponement Fixture', [], policy);
-+  expect(script).toMatch(/Show-ADTInstallationWelcome[^\n]*-AllowDeferCloseProcesses[^\n]*-DeferDays 3\b/);
-+  expect(script).not.toMatch(/-DeferTimes|-DeferDeadline/);
++describe.runIf(canRunPowerShellPackager)('workflow generated installation contract', () => {
++  installationPolicyContract(config => generateRegistryUninstallPackage('inno', 'Postponement Fixture', [], config));
 +});
 
  type ManagedWaitScenario = 'normal' | 'delayed' | 'hung' | 'exited' | 'fault';
@@ -680,16 +674,16 @@ index 000000000..f1a20ba1c
 +export const POST = (request: NextRequest) => handle(request, true);
 diff --git a/app/api/hrm/installation-policy/route.test.ts b/app/api/hrm/installation-policy/route.test.ts
 new file mode 100644
-index 000000000..1fa547670
+index 000000000..bfc8e1115
 --- /dev/null
 +++ b/app/api/hrm/installation-policy/route.test.ts
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,86 @@
 +import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 +import type { DeploymentConfig } from '@/types/update-policies';
 +import { NextRequest } from 'next/server';
 +const state = vi.hoisted(() => { vi.stubEnv('DATABASE_MODE', 'sqlite'); vi.stubEnv('DATABASE_PATH', ':memory:'); return { auth: true, tenant: 'one', group: vi.fn() }; });
 +vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: async () => state.auth ? { tenantId: state.tenant, userId: 'staff' } : null }));
-+vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({localPackager:false}) }));
++vi.mock('@/lib/features', () => ({ getFeatureFlags: () => ({ localPackager: false, pipeline: true }) }));
 +vi.mock('@/lib/github-actions', () => ({ isGitHubActionsConfigured: () => true }));
 +vi.mock('@/lib/db', () => ({ isSqliteMode: () => true }));
 +vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fixture-only' }));
@@ -698,7 +692,17 @@ index 000000000..1fa547670
 +import { GET, POST } from './route';
 +const request = (body?: unknown) => new NextRequest('http://localhost/api/hrm/installation-policy', { method: body ? 'POST' : 'GET', ...(body ? { body: JSON.stringify(body) } : {}) });
 +beforeEach(() => { vi.stubEnv('HRM_STARTUP_PILOT_CAPABILITY','natural-boot-v1'); closeSqliteDb(); state.auth = true; state.tenant = 'one'; state.group.mockReset().mockResolvedValue({ id: '33333333-3333-4333-8333-333333333333', name: 'Verified pilot group' }); });
-+afterEach(() => closeSqliteDb());
++afterEach(() => { vi.restoreAllMocks(); closeSqliteDb(); });
++it('blocks new postponement rules without packaging and leaves the saved rule and history intact', async () => {
++  const path = vi.spyOn(await import('@/lib/hrm/packaging-path'), 'packagingPath').mockReturnValue('local');
++  const save = (mode: string, days: number) => POST(request({ action: 'save', appId: '', policy: { mode, days } }));
++  expect((await save('prompt', 3)).status).toBe(200);
++  path.mockReturnValue('unavailable');
++  expect((await save('prompt', 5)).status).toBe(409);
++  expect(await (await GET(request())).json()).toMatchObject({ promptSupported: false, shared: { mode: 'prompt', days: 3 } });
++  expect(sqliteConfigurationHistory.recent('one')).toHaveLength(1);
++  expect((await save('silent', 3)).status).toBe(200);
++});
 +it('requires authentication before reading or saving', async () => {
 +  state.auth = false; expect((await GET(request())).status).toBe(401); expect((await POST(request({}))).status).toBe(401);
 +});
@@ -762,10 +766,10 @@ index 000000000..1fa547670
 +});
 diff --git a/app/api/hrm/installation-policy/route.ts b/app/api/hrm/installation-policy/route.ts
 new file mode 100644
-index 000000000..67b0a4a00
+index 000000000..1403b88c8
 --- /dev/null
 +++ b/app/api/hrm/installation-policy/route.ts
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,87 @@
 +import type { AppUpdatePolicy } from '@/types/update-policies';
 +import {startupPilotValidated} from '@/lib/hrm/packaging-capabilities';
 +import { restartPilotProblem } from '@/lib/hrm/startup-pilot';
@@ -774,8 +778,7 @@ index 000000000..67b0a4a00
 +import { GUID } from '@/lib/hrm/app-insights';
 +import { NextRequest, NextResponse } from 'next/server';
 +import { parseAccessToken } from '@/lib/auth-utils';
-+import { getFeatureFlags } from '@/lib/features';
-+import { isGitHubActionsConfigured } from '@/lib/github-actions';
++import { packagingPath } from '@/lib/hrm/packaging-path';
 +import { isSqliteMode } from '@/lib/db';
 +import { installationPolicyError, installationPolicySummary, type InstallationPolicy } from '@/lib/hrm/installation-policy';
 +
@@ -791,7 +794,8 @@ index 000000000..67b0a4a00
 +  const { sqliteDb } = await import('@/lib/db/sqlite');
 +  const policies = (await sqliteDb.updatePolicies.list(userId, tenant)).filter(policy => policy.policy_type === 'auto_update');
 +  const restartEligibility = await Promise.all(policies.map(async policy => ({ appId: policy.winget_id.toLowerCase(), problem: await restartPilotProblem(policy) })));
-+  return { supported: true, manualReviewSupported:true, restartPilotSupported: startupPilotValidated() && !getFeatureFlags().localPackager && isGitHubActionsConfigured(), shared: store.shared(tenant), exceptions: store.exceptions(tenant), restartEligibility };
++  const path = packagingPath();
++  return { supported: true, manualReviewSupported: true, promptSupported: path !== 'unavailable', restartPilotSupported: startupPilotValidated() && path === 'github', shared: store.shared(tenant), exceptions: store.exceptions(tenant), restartEligibility };
 +}
 +export async function GET(request: NextRequest) {
 +  const user = await parseAccessToken(request.headers.get('Authorization'));
@@ -823,10 +827,11 @@ index 000000000..67b0a4a00
 +    const problem = installationPolicyError(body.policy);
 +    if (problem) return reply({ error: problem }, 400);
 +    const { mode, days } = body.policy as InstallationPolicy;
++    if (mode === 'prompt' && packagingPath() === 'unavailable') return reply({ error: 'Configure packaging before allowing users to postpone updates.' }, 409);
 +    let restartPilot: InstallationPolicy['restartPilot'];
 +    if (mode === 'restart') {
 +      if(!startupPilotValidated())return reply({error:'Restart Beta requires a validated startup workflow on this server.'},409);
-+      if (getFeatureFlags().localPackager || !isGitHubActionsConfigured()) return reply({ error: 'Restart Beta pilots require configured GitHub packaging mode.' }, 409);
++      if (packagingPath() !== 'github') return reply({ error: 'Restart Beta pilots require configured GitHub packaging mode.' }, 409);
 +      if (!body.appId) return reply({ error: 'Install after next restart · Beta is available only as an app exception for pilot testing.' }, 400);
 +      const policy = (await sqliteDb.updatePolicies.list(user.userId, user.tenantId)).find(p => p.winget_id.toLowerCase() === body.appId.toLowerCase());
 +      const problem = policy ? await restartPilotProblem(policy) : 'Choose an app with automatic updates in this organization.';
@@ -1918,10 +1923,10 @@ index 000000000..f4f5fa977
 +}
 diff --git a/components/hrm/InstallationPolicyPanel.test.ts b/components/hrm/InstallationPolicyPanel.test.ts
 new file mode 100644
-index 000000000..7f9369f01
+index 000000000..58d5e9109
 --- /dev/null
 +++ b/components/hrm/InstallationPolicyPanel.test.ts
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,219 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -1929,7 +1934,8 @@ index 000000000..7f9369f01
 +import type { AppUpdatePolicy, DeploymentConfig } from '@/types/update-policies';
 +vi.mock('@/hooks/useUpdateSchedule', () => ({ useUpdateSchedule: () => ({data:{window:{open:false,reason:'Month-end freeze'}}}) }));
 +const state = vi.hoisted(() => ({ mutate: vi.fn(), reset: vi.fn(), exceptionMode: 'silent', restartPilotSupported: undefined as boolean | undefined, eligibility: undefined as { appId: string; problem: string | null }[] | undefined }));
-+vi.mock('@/hooks/useInstallationPolicy', () => ({ useInstallationPolicy: () => ({ data: { supported: true, shared: { mode: 'existing', days: 3 }, exceptions: [{ appId: 'vendor.app', mode: state.exceptionMode, days: 3 }], restartEligibility: state.eligibility, restartPilotSupported: state.restartPilotSupported }, action: { mutate: state.mutate, reset: state.reset, isPending: false } }) }));
++const packaging = vi.hoisted(() => ({ promptSupported: true }));
++vi.mock('@/hooks/useInstallationPolicy', () => ({ useInstallationPolicy: () => ({ data: { supported: true, ...packaging, shared: { mode: 'existing', days: 3 }, exceptions: [{ appId: 'vendor.app', mode: state.exceptionMode, days: 3 }], restartEligibility: state.eligibility, restartPilotSupported: state.restartPilotSupported }, action: { mutate: state.mutate, reset: state.reset, isPending: false } }) }));
 +vi.mock('./StartupInstallations', () => ({ StartupInstallationsLink: () => createElement('button', null, 'Startup install results (Beta)') }));
 +vi.mock('./PilotGroupPicker', () => ({ PilotGroupPicker: ({ onSelect }: { onSelect: (value: unknown) => void }) => createElement('button', { onClick: () => onSelect({ id: '33333333-3333-4333-8333-333333333333', displayName: 'Fixture pilot' }) }, 'Select fixture pilot') }));
 +import { InstallationPolicyPanel } from './InstallationPolicyPanel';
@@ -1939,6 +1945,21 @@ index 000000000..7f9369f01
 +const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent === label)!;
 +beforeEach(async () => { state.mutate.mockReset(); state.exceptionMode = 'silent'; state.eligibility = undefined; state.restartPilotSupported = undefined; apps[0].deployment_config = { displayName: 'Vendor App', installScope: 'machine', installerType: 'msi' } as DeploymentConfig; const node = document.createElement('div'); document.body.append(node); root = createRoot(node); await act(async () => root.render(createElement(InstallationPolicyPanel, { apps }))); });
 +afterEach(async () => { vi.unstubAllGlobals(); await act(async () => root.unmount()); document.body.innerHTML = ''; });
++it('hides unsupported postponement except for a held rule and allows a replacement', async () => {
++  packaging.promptSupported = false;
++  state.exceptionMode = 'prompt';
++  try {
++    await act(async () => root.render(createElement(InstallationPolicyPanel, { apps })));
++    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Restore packaging');
++    await act(async () => button('Edit installation policy').click());
++    expect(document.querySelector('input[value="prompt"]')).toBeNull();
++    await act(async () => button('Edit app exception').click());
++    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('held');
++    expect(document.querySelector<HTMLInputElement>('input[value="prompt"]')?.disabled).toBe(true);
++    await act(async () => document.querySelector<HTMLInputElement>('input[value="silent"]')!.click());
++    expect(button('Save for this app').disabled).toBe(false);
++  } finally { packaging.promptSupported = true; }
++});
 +it('shows status and a Manage link instead of an editor in summary-only mode', async () => {
 +  await act(async () => root.render(createElement(InstallationPolicyPanel, { apps, summaryOnly: true })));
 +  const bar = document.querySelector('section[aria-label="Installation policy"]')!;
@@ -2127,10 +2148,10 @@ index 000000000..7f9369f01
 +});
 diff --git a/components/hrm/InstallationPolicyPanel.tsx b/components/hrm/InstallationPolicyPanel.tsx
 new file mode 100644
-index 000000000..997a0b036
+index 000000000..a29a18d1d
 --- /dev/null
 +++ b/components/hrm/InstallationPolicyPanel.tsx
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,171 @@
 +'use client';
 +import { useState } from 'react';
 +import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
@@ -2176,6 +2197,9 @@ index 000000000..997a0b036
 +  const restartOffered = data?.restartPilotSupported !== false || draft.mode === 'restart' || stored?.mode === 'restart';
 +  const dirty = !!stored && (inherit !== (!!selected && !savedException) || (!inherit && (draft.mode !== stored.mode || draft.days !== stored.days || (draft.mode === 'restart' && draft.restartPilot?.groupId !== stored.restartPilot?.groupId))));
 +  const effectiveMode = selected && inherit && data?.shared ? data.shared.mode : draft.mode;
++  const unavailable = data?.promptSupported === false;
++  const promptBlocked = unavailable && effectiveMode === 'prompt';
++  const holdNotice = <p role="alert" className="text-sm text-status-warning">Automatic updates with postponement are held. Restore packaging or change the postponement rule in Installation policy.</p>;
 +  useUnsavedChanges(open && (action.isPending || (!saved && dirty)));
 +  if (data?.supported === false) return null;
 +  const canLeave = () => !action.isPending && (!open || saved || !dirty || window.confirm('Discard unsaved installation policy changes?'));
@@ -2214,27 +2238,28 @@ index 000000000..997a0b036
 +              </li>)}</ul>
 +            </details>}
 +            {selected && <label className="flex items-center gap-2 text-sm text-text-primary"><input type="checkbox" checked={inherit} disabled={action.isPending} onChange={e => { setInherit(e.target.checked); setSaved(false); action.reset(); }} />Use shared policy</label>}
++            {promptBlocked && holdNotice}
 +            {!inherit && <fieldset disabled={action.isPending} className="space-y-2 disabled:opacity-50">
 +              <legend className="mb-2 text-sm font-medium text-text-primary">What staff see</legend>
 +              {([
 +                ['prompt', 'Let users install now or postpone', 'Staff may not see a prompt if nobody is signed in or if a close-app list is set and none of those apps are running. Installation can proceed without asking.'],
 +                ['silent', 'Install automatically', 'Install when Intune runs the Required assignment, without a postponement prompt.'],
 +                ['existing', 'Use each app’s saved settings', 'Use the update policy’s saved installation settings.'],
-+              ] as const).map(([mode, label, hint]) => (
++              ] as const).filter(([mode]) => mode !== 'prompt' || !unavailable || stored?.mode === 'prompt').map(([mode, label, hint]) => (
 +                <label key={mode} className="flex cursor-pointer items-start gap-3 rounded-lg border border-overlay/10 p-3 text-sm has-checked:border-accent-cyan/50 has-checked:bg-accent-cyan/5">
-+                  <input className="mt-1" name="installation-behavior" type="radio" value={mode} checked={draft.mode === mode} onChange={() => { setDraft({ ...draft, mode }); setSaved(false); action.reset(); }} />
-+                  <span><span className="block text-text-primary font-medium">{label}</span>{draft.mode === mode && <span className="block text-xs text-text-secondary mt-1">{hint}</span>}</span>
++                  <input className="mt-1" name="installation-behavior" type="radio" value={mode} disabled={mode === 'prompt' && unavailable} checked={draft.mode === mode} onChange={() => { setDraft({ ...draft, mode }); setSaved(false); action.reset(); }} />
++                  <span><span className="block text-text-primary font-medium">{label}</span>{draft.mode === mode && !promptBlocked && <span className="block text-xs text-text-secondary mt-1">{hint}</span>}</span>
 +                </label>
 +              ))}
 +              {selected && restartOffered && <label className="flex items-start gap-3 rounded-lg border border-status-warning/25 p-3 text-sm"><input type="radio" className="mt-1" name="installation-behavior" value="restart" checked={draft.mode === 'restart'} disabled={!!restartProblem} aria-describedby={restartProblem ? 'restart-installation-restriction' : undefined} onChange={() => { setDraft({ ...draft, mode: 'restart' }); setSaved(false); action.reset(); }} /><span><span className="block font-medium text-text-primary">Install after next restart · Beta</span><span className="block text-xs text-text-muted mt-1">Machine-wide MSI/EXE apps only. Requires a selected pilot group. No forced reboot or deadline.</span></span></label>}
 +              {selected && restartOffered && restartProblem && <p id="restart-installation-restriction" role={invalidRestart ? 'alert' : undefined} className="text-xs text-status-warning">{restartProblem} Review the app’s saved deployment configuration before choosing this Beta.</p>}
 +              {selected && draft.mode === 'restart' && <div className="space-y-3 rounded-lg border border-status-warning/25 p-3 motion-safe:animate-in motion-safe:fade-in-0 duration-150"><p className="text-sm text-text-secondary">Stages first, then installs after the device next starts. No forced reboot. Local startup test passed; Intune delivery is not yet tested.</p><RestartWindowNotice /><PilotGroupPicker selected={draft.restartPilot ? { id: draft.restartPilot.groupId, displayName: draft.restartPilot.groupName } : null} onSelect={group => { setDraft({ ...draft, restartPilot: group ? { groupId: group.id, groupName: group.displayName } : undefined }); setSaved(false); action.reset(); }} enabled={open} disabled={action.isPending || inherit} /><p className="text-xs text-text-muted">Saving does not deploy. A selected security group is required; broad automatic updates are held while this Beta rule is selected.</p></div>}
-+              {draft.mode === 'prompt' && <label className="block text-sm text-text-secondary">Days users can postpone
++              {draft.mode === 'prompt' && !unavailable && <label className="block text-sm text-text-secondary">Days users can postpone
 +                <select aria-label="Days users can postpone" className="mt-2 w-full rounded-lg border border-overlay/15 bg-bg-elevated p-3 text-text-primary" value={draft.days} onChange={e => { setDraft({ ...draft, days: Number(e.target.value) }); setSaved(false); action.reset(); }}>{Array.from({ length: 14 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} {n === 1 ? 'day' : 'days'}</option>)}</select>
 +              </label>}
 +            </fieldset>}
-+            {effectiveMode === 'prompt' && <PostponementTiming />}
-+            <details open={effectiveMode === 'restart'} className="border-t border-overlay/10 pt-4 text-sm text-text-secondary space-y-2">
++            {effectiveMode === 'prompt' && !unavailable && <PostponementTiming />}
++            {!promptBlocked && <details open={effectiveMode === 'restart'} className="border-t border-overlay/10 pt-4 text-sm text-text-secondary space-y-2">
 +              <summary className="cursor-pointer font-medium text-text-primary">Employee preview</summary>
 +              {effectiveMode === 'restart' ? <p>Installation waits for a later Windows startup and may continue after sign-in. No restart is forced. Intune may report retry or failure while waiting.</p>
 +                : effectiveMode === 'prompt' ? <p>When the prompt appears, staff can install now or postpone. Postponing again does not extend the deadline.</p>
@@ -2246,7 +2271,7 @@ index 000000000..997a0b036
 +                <dd className="text-right font-medium text-text-primary">When Intune runs the assignment<span className="block text-xs font-normal text-text-muted">No fixed computer installation time</span></dd>
 +              </dl>}
 +              <Link href="/dashboard/inventory" onNavigate={e => { if (!canLeave()) e.preventDefault(); }} className="text-xs text-accent-cyan hover:underline">Open Intune apps for install results</Link>
-+            </details>
++            </details>}
 +            <div className="flex flex-wrap gap-4 text-xs"><Link href="/dashboard/help#automatic-installation-policy" target="_blank" rel="noopener noreferrer" className="text-accent-cyan hover:underline">Automatic installation guide<span className="sr-only"> (opens in a new tab)</span></Link>
 +              {!appId && <span onClickCapture={e => { if (!canLeave()) e.stopPropagation(); }}><StartupInstallationsLink onOpen={() => setOpen(false)} /></span>}
 +            </div>
@@ -2258,7 +2283,7 @@ index 000000000..997a0b036
 +            {saved && <p role="status" className="text-sm text-status-success">{saveMessage}</p>}
 +            <div className="flex flex-wrap justify-end gap-3">
 +              <Button variant={saved ? 'default' : 'ghost'} disabled={action.isPending} onClick={close}>{saved ? 'Done' : 'Close'}</Button>
-+              {!saved && (!inherit || dirty) && <Button disabled={action.isPending || invalidRestart || !dirty}
++              {!saved && (!inherit || dirty) && <Button disabled={action.isPending || invalidRestart || promptBlocked || !dirty}
 +                onClick={() => action.mutate({ action: inherit ? 'inherit' : 'save', appId: selected, policy: draft }, { onSuccess: () => setSaved(true) })}>
 +                {action.isPending ? 'Saving…' : selected ? inherit ? 'Use shared policy' : 'Save for this app' : 'Save shared policy'}
 +              </Button>}
@@ -2269,6 +2294,7 @@ index 000000000..997a0b036
 +  if (compact && !summaryOnly) return editor;
 +  const summary = isLoading ? 'Loading…' : <>{sharedSummary}{!appId && exceptions.length > 0 && <> · {appExceptionCount(exceptions.length)}</>}</>;
 +  return <StatusStripRow label={`${HOW_UPDATES_INSTALL}:`} summary={summary} action={editor}>
++    {unavailable && (summaryPolicy?.mode === 'prompt' || (!appId && exceptions.some(p => p.mode === 'prompt'))) && holdNotice}
 +    {error && <p role="alert" className="text-sm text-status-error">{error.message}</p>}
 +  </StatusStripRow>;
 +}
@@ -2278,6 +2304,7 @@ index 000000000..997a0b036
 +  const { data } = useInstallationPolicy();
 +  if (!data?.shared) return null;
 +  const exception = data.exceptions?.find(p => p.appId.toLowerCase() === appId.toLowerCase());
++  if (data.promptSupported === false && (exception ?? data.shared).mode === 'prompt') return <p className="pl-5 text-xs text-status-warning">Automatic update held. Restore packaging or change Installation policy.</p>;
 +  return <p className="pl-5 text-xs text-text-secondary"><span className="font-medium">{exception ? 'App exception' : 'Shared policy'}:</span> {installationPolicySummary(exception ?? data.shared)}. Applies to the next automatic release.</p>;
 +}
 +
@@ -2624,7 +2651,7 @@ index 49764be9a..8017e7e4a 100644
              Authorization: `Bearer ${token}`,
 diff --git a/hooks/useInstallationPolicy.ts b/hooks/useInstallationPolicy.ts
 new file mode 100644
-index 000000000..8e909344a
+index 000000000..82da97444
 --- /dev/null
 +++ b/hooks/useInstallationPolicy.ts
 @@ -0,0 +1,23 @@
@@ -2632,7 +2659,7 @@ index 000000000..8e909344a
 +import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 +import { useMicrosoftAuth } from './useMicrosoftAuth';
 +import type { InstallationPolicy } from '@/lib/hrm/installation-policy';
-+export interface InstallationPolicyView { supported: boolean; manualReviewSupported?:boolean; restartPilotSupported?: boolean; restartEligibility?: { appId: string; problem: string | null }[]; shared?: InstallationPolicy; exceptions?: (InstallationPolicy & { appId: string })[] }
++export interface InstallationPolicyView { supported: boolean; promptSupported?: boolean; manualReviewSupported?:boolean; restartPilotSupported?: boolean; restartEligibility?: { appId: string; problem: string | null }[]; shared?: InstallationPolicy; exceptions?: (InstallationPolicy & { appId: string })[] }
 +export function useInstallationPolicy() {
 +  const { getAccessToken, isAuthenticated, account } = useMicrosoftAuth();
 +  const client = useQueryClient();
@@ -2924,10 +2951,10 @@ index 000000000..53574f2c1
 +});
 diff --git a/lib/hrm/__tests__/installation-policy.test.ts b/lib/hrm/__tests__/installation-policy.test.ts
 new file mode 100644
-index 000000000..f06d057c6
+index 000000000..c99341e53
 --- /dev/null
 +++ b/lib/hrm/__tests__/installation-policy.test.ts
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,58 @@
 +import { describe, expect, it } from 'vitest';
 +import Database from 'better-sqlite3';
 +import { runSqliteMigrations } from '@/lib/db/sqlite-migrations';
@@ -2954,16 +2981,23 @@ index 000000000..f06d057c6
 +    expect(() => store.remove('one', '')).toThrow(); db.close();
 +  });
 +  it('keeps installer safety settings while replacing old deadlines and giving a fresh day-based choice period', () => {
-+    const original = { ...DEFAULT_PSADT_CONFIG, installCommand: 'trusted install', restartBehavior: 'Suppress' as const,
-+      deferDays: 1, deferTimes: 1, deferDeadline: '2025-01-01', forceCloseProcessesCountdown: 10,
++    const commands = { installCommand: 'trusted install', uninstallCommand: 'trusted uninstall' };
++    const original = { ...DEFAULT_PSADT_CONFIG, ...commands, restartBehavior: 'Suppress' as const,
++      deferDays: 1, deferTimes: 1, deferDeadline: '2025-01-01', closeCountdown: 60, forceCloseProcessesCountdown: 10,
 +      processesToClose: [{ name: 'example', description: 'Example' }], customDetection: true };
++    const saved = structuredClone(original);
 +    expect(applyInstallationPolicy(original, { mode: 'existing', days: 3 })).toBe(original);
 +    const config = applyInstallationPolicy(original, { mode: 'prompt', days: 3 })!;
-+    expect(config).toMatchObject({ installCommand: 'trusted install', restartBehavior: 'Suppress', customDetection: true,
-+      allowDefer: true, deferDays: 3, deferTimes: 1000, deployMode: 'Auto', closeCountdown: 300, processesToClose: original.processesToClose });
++    expect(config).toMatchObject({ ...commands, restartBehavior: 'Suppress', customDetection: true,
++      allowDefer: true, deferByDaysOnly: true, deferDays: 3, deferTimes: 1000, deployMode: 'Auto',
++      showClosePrompt: true, promptToSave: true, closeCountdown: 300, processesToClose: original.processesToClose });
 +    expect(config.deferDeadline).toBeUndefined(); expect(config.forceCloseProcessesCountdown).toBeUndefined();
-+    expect(original.deferDeadline).toBe('2025-01-01');
-+    expect(applyInstallationPolicy(config, { mode: 'silent', days: 3 })).toMatchObject({ allowDefer: false, deployMode: 'Silent', deferDays: undefined, deferByDaysOnly: false, deferTimes: 3 });
++    expect(applyInstallationPolicy(config, { mode: 'silent', days: 3 })).toMatchObject({ ...commands, allowDefer: false, deployMode: 'Silent', deferDays: undefined, deferByDaysOnly: false, deferTimes: 3 });
++    expect(original).toStrictEqual(saved);
++  });
++  it('does not shorten a saved close countdown above five minutes', () => {
++    const saved = { ...DEFAULT_PSADT_CONFIG, closeCountdown: 600 };
++    expect(applyInstallationPolicy(saved, { mode: 'prompt', days: 3 })?.closeCountdown).toBe(600);
 +  });
 +  it.each([null, [], {}, { mode: 'prompt', days: 0 }, { mode: 'prompt', days: 1.5 }, { mode: 'prompt', days: 15 }, { mode: 'login', days: 3 }])('rejects invalid policy %j', value => {
 +    expect(installationPolicyError(value)).not.toBeNull();
@@ -5071,14 +5105,13 @@ index 000000000..01a38387d
 +});
 diff --git a/app/api/hrm/packaging-capabilities/route.ts b/app/api/hrm/packaging-capabilities/route.ts
 new file mode 100644
-index 000000000..ee79c4439
+index 000000000..8a5b78e55
 --- /dev/null
 +++ b/app/api/hrm/packaging-capabilities/route.ts
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,13 @@
 +import { NextRequest, NextResponse } from 'next/server';
 +import { parseAccessToken } from '@/lib/auth-utils';
-+import { getFeatureFlags } from '@/lib/features';
-+import { isGitHubActionsConfigured } from '@/lib/github-actions';
++import { packagingPath } from '@/lib/hrm/packaging-path';
 +import { deployDatesAttested, startupPilotValidated } from '@/lib/hrm/packaging-capabilities';
 +import { deployDatesAvailable } from '@/lib/hrm/deploy-dates';
 +
@@ -5086,8 +5119,7 @@ index 000000000..ee79c4439
 +export async function GET(request: NextRequest) {
 +  const user = await parseAccessToken(request.headers.get('Authorization'));
 +  if (!user) return NextResponse.json({ error: 'Sign in to view installation options.' }, { status: 401 });
-+  const features = getFeatureFlags();
-+  const path = features.localPackager ? 'local' : features.pipeline && isGitHubActionsConfigured() ? 'github' : 'unavailable';
++  const path = packagingPath();
 +  return NextResponse.json({ path, startupBeta: path === 'github' && startupPilotValidated(), deployDates: deployDatesAvailable(path, deployDatesAttested()) }, { headers: { 'Cache-Control': 'private, no-store' } });
 +}
 diff --git a/components/hrm/InstallExperienceSummary.tsx b/components/hrm/InstallExperienceSummary.tsx
@@ -5364,13 +5396,14 @@ index 000000000..6fb78c3dd
 +}
 diff --git a/packager/tests/install-settings-contract.test.ts b/packager/tests/install-settings-contract.test.ts
 new file mode 100644
-index 000000000..e9eac23eb
+index 000000000..3e9f16a7d
 --- /dev/null
 +++ b/packager/tests/install-settings-contract.test.ts
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,42 @@
 +import { describe, expect, it } from 'vitest';
 +import { JobProcessor } from '../src/job-processor';
 +import type { PackagingJob } from '../src/job-poller';
++import { installationPolicyContract } from './installation-policy-contract';
 +
 +const generator = JobProcessor.prototype as unknown as {
 +  generateDeployScript(job: PackagingJob, fileName: string): string;
@@ -5386,6 +5419,8 @@ index 000000000..e9eac23eb
 +const script = (settings: Record<string, unknown>) => generator.generateDeployScript.call(generator, job(settings), 'setup.exe');
 +
 +describe('local generated installation contract', () => {
++  installationPolicyContract(config => script({ ...config }));
++
 +  it('keeps background process and disk handling independently from display mode', () => {
 +    const output = script({ deployMode: 'Silent', processesToClose: [{ name: 'example', description: 'Example App' }], checkDiskSpace: true, requiredDiskSpace: 500, blockExecution: true });
 +    expect(output).toMatch(/Show-ADTInstallationWelcome[^\n]*-CloseProcesses[^\n]*-Silent[^\n]*-BlockExecution[^\n]*-CheckDiskSpace[^\n]*-RequiredDiskSpace 500/);
@@ -7446,4 +7481,55 @@ index 000000000..cafc6ad09
 +    window.addEventListener('beforeunload', warn);
 +    return () => window.removeEventListener('beforeunload', warn);
 +  }, [active]);
++}
+diff --git a/lib/hrm/packaging-path.ts b/lib/hrm/packaging-path.ts
+new file mode 100644
+index 000000000..5b0a10c51
+--- /dev/null
++++ b/lib/hrm/packaging-path.ts
+@@ -0,0 +1,7 @@
++import { getFeatureFlags } from '@/lib/features';
++import { isGitHubActionsConfigured } from '@/lib/github-actions';
++
++export function packagingPath() {
++  const features = getFeatureFlags();
++  return features.localPackager ? 'local' : features.pipeline && isGitHubActionsConfigured() ? 'github' : 'unavailable';
++}
+diff --git a/packager/tests/installation-policy-contract.ts b/packager/tests/installation-policy-contract.ts
+new file mode 100644
+index 000000000..572e14c61
+--- /dev/null
++++ b/packager/tests/installation-policy-contract.ts
+@@ -0,0 +1,32 @@
++import { expect, it } from 'vitest';
++import { applyInstallationPolicy } from '../../lib/hrm/installation-policy';
++import { DEFAULT_PSADT_CONFIG, type PSADTConfig } from '../../types/psadt';
++
++export function installationPolicyContract(generate: (config: PSADTConfig) => string) {
++  const saved = {
++    ...DEFAULT_PSADT_CONFIG,
++    allowDefer: true, deferTimes: 1, deferDays: 1, deferDeadline: '2025-01-01',
++    closeCountdown: 60, forceCloseProcessesCountdown: 10,
++    processesToClose: [{ name: 'Example', description: 'Example' }],
++    installCommand: 'custom-install.cmd /quiet',
++    uninstallCommand: 'custom-remove.cmd /quiet',
++  };
++
++  it.each(['prompt', 'silent'] as const)('generates the automatic %s policy from saved settings', mode => {
++    const script = generate(applyInstallationPolicy(saved, { mode, days: 3 })!);
++    const install = script.split('function Install-ADTDeployment')[1].split('function Uninstall-ADTDeployment')[0];
++    const welcome = install.match(/^\s*Show-ADTInstallationWelcome .+$/m)?.[0];
++    expect(install).toContain(saved.installCommand);
++    expect(script.split('function Uninstall-ADTDeployment')[1]).toContain(saved.uninstallCommand);
++    expect(script).not.toMatch(/-DeferTimes|-DeferDeadline|-ForceCloseProcessesCountdown|\b1000\b|2025-01-01/i);
++    if (mode === 'prompt') {
++      expect(welcome).toContain('-AllowDeferCloseProcesses');
++      expect(welcome).toMatch(/-DeferDays 3(?:\s|$)/);
++      expect(welcome).toContain('-CloseProcessesCountdown 300');
++      expect(welcome).not.toContain('-Silent');
++    } else {
++      expect(welcome).toContain('-Silent');
++      expect(script).not.toMatch(/-AllowDefer|-DeferDays/i);
++    }
++  }, 30_000);
 +}

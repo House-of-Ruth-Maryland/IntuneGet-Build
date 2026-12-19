@@ -7,7 +7,11 @@
   under More actions. Group and date editors warn before discarding drafts.
 - Separate refreshing saved results from checking publishers. A manual check on
   SQLite creates no automatic jobs unless the administrator chooses Check and
-  run updates. Scheduled automation continues independently.
+  run updates. Results distinguish a check-only run from a run that created
+  no jobs. Scheduled automation continues independently.
+- Hold automatic updates that require postponement when packaging is not
+  configured. Installation policy shows how to resolve the hold and blocks
+  new postponement rules until packaging is available.
 - Manage the publishing window and default installation policy in Settings. App
   updates shows their status and provides an immediate pause. Settings → Advanced
   shows the latest 50 schedule and installation policy changes (SQLite migration 30).
