@@ -3236,7 +3236,7 @@ index f1120662d..3f101b663 100644
              </div>
            )}
 diff --git a/components/CartItemConfig.advanced.test.ts b/components/CartItemConfig.advanced.test.ts
-index 67179d7a2..3e9fc3ef6 100644
+index 67179d7a2..485b53160 100644
 --- a/components/CartItemConfig.advanced.test.ts
 +++ b/components/CartItemConfig.advanced.test.ts
 @@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -3258,10 +3258,27 @@ index 67179d7a2..3e9fc3ef6 100644
  const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
-@@ -46,6 +47,57 @@ const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(
+@@ -46,6 +47,74 @@ const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(
  const descriptionField = () => document.querySelector<HTMLTextAreaElement>('#cart-description-override')!;
  
  describe('cart item advanced options (#162)', () => {
++  it('saves a new interactive postponement as one day with quiet retries', async () => {
++    const cart = item();
++    cart.psadtConfig.deployMode = 'Auto';
++    await render(cart);
++    await act(async () => button('Postponement').click());
++    const toggle = [...document.querySelectorAll<HTMLButtonElement>('button[role="switch"]')].find(b => document.getElementById(b.getAttribute('aria-labelledby')!)?.textContent === 'Let staff postpone the install')!;
++    await act(async () => toggle.click());
++    expect(document.querySelector<HTMLInputElement>('#cart-defer-days')?.value).toBe('1');
++    expect(document.querySelector('#cart-defer-count')).toBeNull();
++    expect(document.body.textContent).toContain('4 hours');
++    await act(async () => button('Switch from days only').click());
++    expect(document.body.textContent).not.toContain('4 hours');
++    await act(async () => button('Use days only with quiet retries').click());
++    expect(document.querySelector('#cart-defer-count')).toBeNull();
++    await save();
++    expect(useCartStore.getState().items[0]).toMatchObject({ psadtConfig: { allowDefer: true, deferByDaysOnly: true, deferDays: 1, closeCountdown: 300 } });
++  });
 +  it('requires a day-only limit and clears the packaging placeholder when staff postponement is disabled', async () => {
 +    const cart = item();
 +    cart.psadtConfig = { ...cart.psadtConfig, deployMode: 'Auto', allowDefer: true, deferByDaysOnly: true, deferDays: 3, deferTimes: 1000 };
@@ -3382,7 +3399,7 @@ index cfc35553c..4a0da91f6 100644
    });
  });
 diff --git a/components/CartItemConfig.tsx b/components/CartItemConfig.tsx
-index 68bc640bf..201b3fdb5 100644
+index 68bc640bf..6cd1f891e 100644
 --- a/components/CartItemConfig.tsx
 +++ b/components/CartItemConfig.tsx
 @@ -1,6 +1,15 @@
@@ -4301,7 +4318,7 @@ index 68bc640bf..201b3fdb5 100644
 +                <div className="space-y-4">
 +                  <ToggleOption
 +                    label="Let staff postpone the install"
-+                    description="Offer postponement when the toolkit runs interactively. Use a day limit or a date deadline; a count can also limit attempts."
++                    description="With the default settings, turning on postponement starts with 1 day. Saved limits stay unchanged."
 +                    checked={config.allowDefer}
 +                    onChange={(checked) => updateConfig({ allowDefer: checked })}
 +                  />
@@ -5424,7 +5441,7 @@ index f08f394ac..2336759bb 100644
      await act(async () => add.click());
      expect(useCartStore.getState().items).toEqual([]);
 diff --git a/components/PackageConfig.tsx b/components/PackageConfig.tsx
-index eea1131fe..df8776823 100644
+index eea1131fe..e654d409b 100644
 --- a/components/PackageConfig.tsx
 +++ b/components/PackageConfig.tsx
 @@ -1,5 +1,14 @@
@@ -6484,7 +6501,7 @@ index eea1131fe..df8776823 100644
 +                  {/* Allow Deferral Toggle */}
 +                  <ToggleOption
 +                    label="Let staff postpone the install"
-+                    description="Offer postponement when the toolkit runs interactively. Use a day limit or a date deadline; a count can also limit attempts."
++                    description="With the default settings, turning on postponement starts with 1 day. Saved limits stay unchanged."
 +                    checked={config.allowDefer}
 +                    onChange={(checked) => updateConfig({ allowDefer: checked })}
 +                  />

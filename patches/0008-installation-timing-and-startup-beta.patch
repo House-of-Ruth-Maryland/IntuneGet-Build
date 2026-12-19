@@ -31,7 +31,7 @@ index 625a39f23..9e04fdcef 100644
  type ManagedWaitScenario = 'normal' | 'delayed' | 'hung' | 'exited' | 'fault';
 
 diff --git a/.github/scripts/Create-PSADTPackage.ps1 b/.github/scripts/Create-PSADTPackage.ps1
-index 870d8381d..6acd97f4a 100644
+index 870d8381d..1c0bfedbe 100644
 --- a/.github/scripts/Create-PSADTPackage.ps1
 +++ b/.github/scripts/Create-PSADTPackage.ps1
 @@ -1916,6 +1916,7 @@ if ($psadtConfig.ContainsKey('closeCountdown') -and $null -ne $psadtConfig.close
@@ -60,7 +60,7 @@ index 870d8381d..6acd97f4a 100644
          if ($deferDeadline) { $welcomeParams += "-DeferDeadline '$(ConvertTo-PSSingleQuotedContent $deferDeadline)'" }
          if ($null -ne $deferDays) { $welcomeParams += "-DeferDays $deferDays" }
          if ($blockExecution) { $welcomeParams += '-BlockExecution' }
-@@ -2058,7 +2061,7 @@ if ($allowDefer -or $processesToClose.Count -gt 0 -or $checkDiskSpace) {
+@@ -2058,10 +2061,11 @@ if ($allowDefer -or $processesToClose.Count -gt 0 -or $checkDiskSpace) {
      } elseif ($allowDefer) {
          # Only deferrals, no close prompts
          $welcomeParams += '-AllowDefer'
@@ -69,6 +69,10 @@ index 870d8381d..6acd97f4a 100644
          if ($deferDeadline) { $welcomeParams += "-DeferDeadline '$(ConvertTo-PSSingleQuotedContent $deferDeadline)'" }
          if ($null -ne $deferDays) { $welcomeParams += "-DeferDays $deferDays" }
      }
++    if ($deferByDaysOnly) { $welcomeParams += '-DeferRunInterval 04:00:00' }
+     if ($interactiveWelcome) {
+         if (-not [string]::IsNullOrWhiteSpace($welcomeMessageEscaped)) { $welcomeParams += '-CustomText' }
+         if ($promptToSave -and $processesToClose.Count -gt 0) { $welcomeParams += '-PromptToSave' }
 diff --git a/.github/scripts/Prepare-StartupPackage.ps1 b/.github/scripts/Prepare-StartupPackage.ps1
 new file mode 100644
 index 000000000..10d83cc0a
@@ -317,7 +321,7 @@ index 000000000..0171768b4
 +    } finally { $document.Dispose() }
 +}
 diff --git a/.github/workflows-reference/package-intunewin.yml b/.github/workflows-reference/package-intunewin.yml
-index 9dba05d19..e384d0f75 100644
+index 9dba05d19..fceb5f6a1 100644
 --- a/.github/workflows-reference/package-intunewin.yml
 +++ b/.github/workflows-reference/package-intunewin.yml
 @@ -20,6 +20,7 @@ jobs:
@@ -352,7 +356,7 @@ index 9dba05d19..e384d0f75 100644
 +            if ($content -notmatch '(?m)^\s*Show-ADTInstallationWelcome[^\r\n]* -DeferTimes 1000\b') {
 +              throw 'The pinned generator no longer matches the reviewed day-only postponement rule.'
 +            }
-+            $content = $content -replace '(?m)(^\s*Show-ADTInstallationWelcome[^\r\n]*?) -DeferTimes 1000\b', '$1'
++            $content = $content -replace '(?m)(^\s*Show-ADTInstallationWelcome[^\r\n]*?) -DeferTimes 1000\b', '$1 -DeferRunInterval 04:00:00'
 +            [System.IO.File]::WriteAllText($scriptPath, $content, [System.Text.UTF8Encoding]::new($true))
 +          }
 +
@@ -494,6 +498,11 @@ index 9dba05d19..e384d0f75 100644
              }
            }
  
+@@ -2901,4 +2921,3 @@ jobs:
+             "Check the [workflow logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details."
+           ) -join "`n"
+           $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+-
 diff --git a/app/api/cron/collect-startup-installations/route.ts b/app/api/cron/collect-startup-installations/route.ts
 new file mode 100644
 index 000000000..32080a7c0
@@ -1923,10 +1932,10 @@ index 000000000..f4f5fa977
 +}
 diff --git a/components/hrm/InstallationPolicyPanel.test.ts b/components/hrm/InstallationPolicyPanel.test.ts
 new file mode 100644
-index 000000000..58d5e9109
+index 000000000..9fe1df483
 --- /dev/null
 +++ b/components/hrm/InstallationPolicyPanel.test.ts
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,227 @@
 +// @vitest-environment happy-dom
 +import { act, createElement } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -2013,7 +2022,7 @@ index 000000000..58d5e9109
 +  expect(panel.textContent).toContain('Intune decides when to try again');
 +  expect(panel.textContent).toContain('cannot choose a timed snooze');
 +  await act(async () => button('Save shared policy').click());
-+  expect(state.mutate.mock.calls[0][0]).toEqual({ action: 'save', appId: '', policy: { mode: 'prompt', days: 3 } });
++  expect(state.mutate.mock.calls[0][0]).toEqual({ action: 'save', appId: '', policy: { mode: 'prompt', days: 1 } });
 +  expect(document.body.textContent).toContain('may not see a prompt');
 +  await act(async () => state.mutate.mock.calls[0][1].onSuccess());
 +  await act(async () => button('Done').click());
@@ -2089,13 +2098,21 @@ index 000000000..58d5e9109
 +  expect(button('Save for this app').disabled).toBe(true);
 +});
 +
++it('keeps a saved prompt duration when reopening an exception', async () => {
++  state.exceptionMode = 'prompt';
++  await act(async () => root.render(createElement(InstallationPolicyPanel, { apps, appId: 'Vendor.App' })));
++  await act(async () => button('Change how it installs').click());
++  expect(document.querySelector<HTMLSelectElement>('[aria-label="Days users can postpone"]')?.value).toBe('3');
++  expect(button('Save for this app').disabled).toBe(true);
++});
++
 +it('confirms an app save only after success, offers Done, and allows further edits', async () => {
 +  await act(async () => root.render(createElement(InstallationPolicyPanel, { apps, appId: 'Vendor.App' })));
 +  await act(async () => button('Change how it installs').click());
 +  expect(document.querySelector('[role="dialog"]')!.textContent).toContain('For Vendor App only. Choose how future automatic updates install.');
 +  await act(async () => document.querySelector<HTMLInputElement>('input[value="prompt"]')!.click());
 +  await act(async () => button('Save for this app').click());
-+  expect(state.mutate.mock.calls[0][0]).toMatchObject({ action: 'save', appId: 'Vendor.App', policy: { mode: 'prompt', days: 3 } });
++  expect(state.mutate.mock.calls[0][0]).toMatchObject({ action: 'save', appId: 'Vendor.App', policy: { mode: 'prompt', days: 1 } });
 +  expect(button('Done')).toBeUndefined();
 +  await act(async () => state.mutate.mock.calls[0][1].onSuccess());
 +  expect(document.body.textContent).toContain('Saved for Vendor App. Future automatic packages for this app will use these settings.');
@@ -2148,10 +2165,10 @@ index 000000000..58d5e9109
 +});
 diff --git a/components/hrm/InstallationPolicyPanel.tsx b/components/hrm/InstallationPolicyPanel.tsx
 new file mode 100644
-index 000000000..a29a18d1d
+index 000000000..c0b9608ab
 --- /dev/null
 +++ b/components/hrm/InstallationPolicyPanel.tsx
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,172 @@
 +'use client';
 +import { useState } from 'react';
 +import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
@@ -2159,7 +2176,7 @@ index 000000000..a29a18d1d
 +import { Button } from '@/components/ui/button';
 +import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 +import { useInstallationPolicy } from '@/hooks/useInstallationPolicy';
-+import { installationPolicySummary, type InstallationPolicy } from '@/lib/hrm/installation-policy';
++import { DEFAULT_INSTALLATION_POLICY, installationPolicySummary, type InstallationPolicy } from '@/lib/hrm/installation-policy';
 +import { startupInstallationProblem } from '@/lib/hrm/startup-installation';
 +import type { AppUpdatePolicy } from '@/types/update-policies';
 +import { PilotGroupPicker } from './PilotGroupPicker';
@@ -2179,7 +2196,7 @@ index 000000000..a29a18d1d
 +  const [open, setOpen] = useState(false);
 +  const [selected, setSelected] = useState('');
 +  const [inherit, setInherit] = useState(false);
-+  const [draft, setDraft] = useState<InstallationPolicy>({ mode: 'existing', days: 3 });
++  const [draft, setDraft] = useState<InstallationPolicy>(DEFAULT_INSTALLATION_POLICY);
 +  const [saved, setSaved] = useState(false);
 +  const exceptions = data?.exceptions ?? [];
 +  const selectedApp = apps.find(app => app.winget_id.toLowerCase() === selected.toLowerCase());
@@ -2195,7 +2212,7 @@ index 000000000..a29a18d1d
 +  const stored = savedException ?? data?.shared;
 +  // An option this server cannot run is not shown, unless a saved rule already uses it.
 +  const restartOffered = data?.restartPilotSupported !== false || draft.mode === 'restart' || stored?.mode === 'restart';
-+  const dirty = !!stored && (inherit !== (!!selected && !savedException) || (!inherit && (draft.mode !== stored.mode || draft.days !== stored.days || (draft.mode === 'restart' && draft.restartPilot?.groupId !== stored.restartPilot?.groupId))));
++  const dirty = !!stored && (inherit !== (!!selected && !savedException) || (!inherit && (draft.mode !== stored.mode || (draft.mode === 'prompt' && draft.days !== stored.days) || (draft.mode === 'restart' && draft.restartPilot?.groupId !== stored.restartPilot?.groupId))));
 +  const effectiveMode = selected && inherit && data?.shared ? data.shared.mode : draft.mode;
 +  const unavailable = data?.promptSupported === false;
 +  const promptBlocked = unavailable && effectiveMode === 'prompt';
@@ -2208,7 +2225,8 @@ index 000000000..a29a18d1d
 +    setSelected(appId); setSaved(false); action.reset();
 +    const exception = exceptions.find(p => p.appId.toLowerCase() === appId.toLowerCase());
 +    setInherit(!!appId && !exception);
-+    setDraft(exception ?? data?.shared ?? { mode: 'existing', days: 3 });
++    const rule = exception ?? data?.shared ?? DEFAULT_INSTALLATION_POLICY;
++    setDraft(rule.mode === 'prompt' ? rule : { ...rule, days: DEFAULT_INSTALLATION_POLICY.days });
 +  };
 +  // HRM patch 0058 (choice 4B): one strip row; the rule's details and links are in the dialog.
 +  const summaryPolicy = (appId ? exceptions.find(p => p.appId.toLowerCase() === appId.toLowerCase()) : undefined) ?? data?.shared;
@@ -2951,7 +2969,7 @@ index 000000000..53574f2c1
 +});
 diff --git a/lib/hrm/__tests__/installation-policy.test.ts b/lib/hrm/__tests__/installation-policy.test.ts
 new file mode 100644
-index 000000000..c99341e53
+index 000000000..7938d9adb
 --- /dev/null
 +++ b/lib/hrm/__tests__/installation-policy.test.ts
 @@ -0,0 +1,58 @@
@@ -3008,7 +3026,7 @@ index 000000000..c99341e53
 +  const db = new Database(':memory:'); runSqliteMigrations(db); const store = createInstallationPolicyStore(() => db);
 +  db.prepare('INSERT INTO hrm_installation_policies (tenant_id,app_id,mode,days,updated_at) VALUES (?,?,?,?,?)').run('one','Legacy.App','restart',3,'2026-01-01T00:00:00Z');
 +  expect(store.effective('one','Legacy.App')).toEqual({ mode: 'restart', days: 3 });
-+  expect(store.effective('one','New.App')).toEqual({ mode: 'existing', days: 3 });
++  expect(store.effective('one','New.App')).toEqual({ mode: 'existing', days: 1 });
 +  store.save('one','Pilot.App',{ mode:'restart',days:3,restartPilot:{groupId:'fixture',groupName:'Pilot'} });
 +  expect(store.exceptions('one').find(row => row.appId === 'pilot.app')?.restartPilot?.groupId).toBe('fixture');
 +  expect(store.effective('two','Pilot.App').restartPilot).toBeUndefined(); db.close();
@@ -3324,14 +3342,14 @@ index 000000000..3c3059931
 +}
 diff --git a/lib/hrm/installation-policy.ts b/lib/hrm/installation-policy.ts
 new file mode 100644
-index 000000000..0704ea98e
+index 000000000..c74e1a84d
 --- /dev/null
 +++ b/lib/hrm/installation-policy.ts
 @@ -0,0 +1,32 @@
 +import { DEFAULT_PSADT_CONFIG, type PSADTConfig } from '@/types/psadt';
 +
 +export interface InstallationPolicy { mode: 'existing' | 'prompt' | 'silent' | 'restart'; days: number; restartPilot?: { groupId: string; groupName: string } }
-+export const DEFAULT_INSTALLATION_POLICY: InstallationPolicy = { mode: 'existing', days: 3 };
++export const DEFAULT_INSTALLATION_POLICY: InstallationPolicy = { mode: 'existing', days: 1 };
 +export function installationPolicyError(value: unknown): string | null {
 +  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Choose an installation policy.';
 +  const p = value as InstallationPolicy;
@@ -4387,7 +4405,7 @@ index 000a8cc49..51cc24844 100644
            intuneAppUrl: additionalData?.intune_app_url as string | undefined,
            duplicateInfo: additionalData?.duplicate_info as
 diff --git a/packager/src/job-processor.ts b/packager/src/job-processor.ts
-index 9f405cf5b..d4d9ac9e4 100644
+index 9f405cf5b..fd66d0ff6 100644
 --- a/packager/src/job-processor.ts
 +++ b/packager/src/job-processor.ts
 @@ -2,6 +2,7 @@
@@ -4439,7 +4457,7 @@ index 9f405cf5b..d4d9ac9e4 100644
          if (deferDeadline) installParameters.push(`-DeferDeadline '${psSingleQuotedContent(deferDeadline)}'`);
          if (deferDays !== null) installParameters.push(`-DeferDays ${deferDays}`);
        } else if (showClosePrompt) {
-@@ -841,7 +846,8 @@ catch
+@@ -841,10 +846,12 @@ catch
        }
        if (blockExecution) installParameters.push('-BlockExecution');
      } else if (allowDefer) {
@@ -4449,6 +4467,10 @@ index 9f405cf5b..d4d9ac9e4 100644
        if (deferDeadline) installParameters.push(`-DeferDeadline '${psSingleQuotedContent(deferDeadline)}'`);
        if (deferDays !== null) installParameters.push(`-DeferDays ${deferDays}`);
      }
++    if (deferByDaysOnly) installParameters.push('-DeferRunInterval 04:00:00');
+     if (interactiveInstall) addInteractiveOptions(installParameters);
+     if (checkDiskSpace) {
+       installParameters.push('-CheckDiskSpace');
 diff --git a/packager/src/startup-install.ts b/packager/src/startup-install.ts
 new file mode 100644
 index 000000000..db00cacf7
@@ -5124,21 +5146,35 @@ index 000000000..8a5b78e55
 +}
 diff --git a/components/hrm/InstallExperienceSummary.tsx b/components/hrm/InstallExperienceSummary.tsx
 new file mode 100644
-index 000000000..6ebf7d6ea
+index 000000000..c64089792
 --- /dev/null
 +++ b/components/hrm/InstallExperienceSummary.tsx
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,89 @@
 +'use client';
 +import { installExperience, installSettingsProblem, TOOLKIT_MODES, type PackagingPath } from '@/lib/hrm/install-experience';
 +import type { PSADTConfig, DeployMode } from '@/types/psadt';
 +import { useId } from 'react';
 +
-+export function PostponementTiming() {
-+  return <dl className="space-y-2 text-sm text-text-secondary">
-+    <div><dt className="font-medium text-text-primary">Intune install dates</dt><dd>These control delivery and enforcement. Postponing does not change them.</dd></div>
-+    <div><dt className="font-medium text-text-primary">First attempt</dt><dd>A day limit starts on each computer’s first installation attempt that offers postponement, not when you publish the app. The toolkit saves the deadline if staff postpone or the prompt times out.</dd></div>
-+    <div><dt className="font-medium text-text-primary">Retry</dt><dd>Intune decides when to try again. Staff cannot choose a timed snooze. Once a limit is reached, the next attempt proceeds without postponement.</dd></div>
-+  </dl>;
++export function PostponementTiming({ dayOnly = true, custom = false }: { dayOnly?: boolean; custom?: boolean }) {
++  return <div className="space-y-2 text-sm text-text-secondary">
++    <dl className="space-y-2">
++      <div><dt className="font-medium text-text-primary">First attempt</dt><dd>A day limit starts at each computer’s first installation attempt that offers postponement.</dd></div>
++      <div><dt className="font-medium text-text-primary">Retry</dt><dd>
++        {dayOnly && 'No repeat prompts for 4 hours from prompt start. This never extends the deadline. '}
++        Intune decides when to try again.
++      </dd></div>
++      <div><dt className="font-medium text-text-primary">{dayOnly ? 'After the deadline' : 'Once a limit is reached'}</dt><dd>
++        The next Required attempt proceeds without postponement.
++        {!custom && ' Staff get at least 5 minutes to close listed apps that are running.'}
++      </dd></div>
++    </dl>
++    <details>
++      <summary className="cursor-pointer rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-cyan">Timing details</summary>
++      {!custom && <p className="mt-2">New prompt policies start at 1 day. Saved durations stay unchanged.</p>}
++      <p className="mt-2">The toolkit saves the deadline if staff postpone or the prompt times out. Staff cannot choose a timed snooze. Postponing does not change Intune install dates.</p>
++      {dayOnly && <p className="mt-2">Installation can proceed silently if no prompt is needed.</p>}
++    </details>
++  </div>;
 +}
 +
 +export function PostponementLimits({ config, updateConfig, prefix }: {
@@ -5153,6 +5189,9 @@ index 000000000..6ebf7d6ea
 +          onChange={e => updateConfig({ deferTimes: e.target.value === '' ? 3 : Number(e.target.value) })}
 +          className={`block mt-2 w-24 ${field}`} />
 +      </label>}
++    {!config.deferByDaysOnly && !config.deferDeadline && config.forceCloseProcessesCountdown == null &&
++      <button type="button" className="text-sm text-accent-cyan hover:underline"
++        onClick={() => updateConfig({ deferByDaysOnly: true })}>Use days only with quiet retries</button>}
 +    <label className="block text-sm font-medium text-text-secondary">Days from the first attempt {config.deferByDaysOnly ? '(1 to 14)' : '(optional)'}
 +      <input id={`${prefix}-defer-days`} type="number" min={config.deferByDaysOnly ? 1 : 0} max={config.deferByDaysOnly ? 14 : 3650} step={config.deferByDaysOnly ? 1 : 'any'}
 +        value={config.deferDays || ''} onChange={e => updateConfig({ deferDays: e.target.value ? Number(e.target.value) : undefined })}
@@ -5165,7 +5204,7 @@ index 000000000..6ebf7d6ea
 +      </label>
 +      <p className="mt-1 text-xs text-text-muted">A date-only deadline expires at the start of that date on each computer.</p>
 +    </div>}
-+    <PostponementTiming />
++    <PostponementTiming custom dayOnly={config.deferByDaysOnly === true} />
 +  </div>;
 +}
 +
@@ -5234,10 +5273,10 @@ index 000000000..121695bfd
 +}
 diff --git a/lib/hrm/__tests__/install-experience.test.ts b/lib/hrm/__tests__/install-experience.test.ts
 new file mode 100644
-index 000000000..a298ad5d2
+index 000000000..85ad680be
 --- /dev/null
 +++ b/lib/hrm/__tests__/install-experience.test.ts
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,83 @@
 +import { describe, it, expect } from 'vitest';
 +import { DEFAULT_PSADT_CONFIG } from '@/types/psadt';
 +import { installExperience, installSettingsProblem, updateInstallConfig } from '../install-experience';
@@ -5245,6 +5284,16 @@ index 000000000..a298ad5d2
 +
 +const config = () => structuredClone(DEFAULT_PSADT_CONFIG);
 +describe('effective install experience', () => {
++  it('starts new postponements at one day without replacing custom limits', () => {
++    const saved = { ...config(), deployMode: 'Auto' as const };
++    const fresh = updateInstallConfig(saved, { allowDefer: true });
++    expect(fresh).toMatchObject({ deferByDaysOnly: true, deferDays: 1, deferTimes: 1000, closeCountdown: 300 });
++    expect(installSettingsProblem(fresh)).toBeNull();
++    for (const limit of [{ deferTimes: 2 }, { deferDeadline: '2028-01-01' }, { deferDays: 5 }]) {
++      const custom = { ...saved, ...limit };
++      expect(updateInstallConfig(custom, { allowDefer: true })).toEqual({ ...custom, allowDefer: true });
++    }
++  });
 +  it('keeps saved postponement inactive in Silent while disk and process actions still apply', () => {
 +    const saved = { ...config(), allowDefer: true, deferTimes: 3, checkDiskSpace: true, requiredDiskSpace: 500, processesToClose: [{ name: 'example', description: '' }], blockExecution: true };
 +    const before = structuredClone(saved);
@@ -5313,11 +5362,12 @@ index 000000000..a298ad5d2
 +});
 diff --git a/lib/hrm/install-experience.ts b/lib/hrm/install-experience.ts
 new file mode 100644
-index 000000000..6fb78c3dd
+index 000000000..76fad9d62
 --- /dev/null
 +++ b/lib/hrm/install-experience.ts
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,86 @@
 +import { DEFAULT_PSADT_CONFIG, type PSADTConfig } from '@/types/psadt';
++import { DEFAULT_INSTALLATION_POLICY } from './installation-policy';
 +
 +export type PackagingPath = 'github' | 'local' | 'unavailable' | 'unknown';
 +
@@ -5331,6 +5381,14 @@ index 000000000..6fb78c3dd
 +// Never expose that count when editing an automatic package as a custom one.
 +export function updateInstallConfig(config: PSADTConfig, updates: Partial<PSADTConfig>): PSADTConfig {
 +  const next = { ...config, ...updates };
++  const firstOptIn = !config.allowDefer && next.allowDefer && !next.deferDays && !next.deferDeadline &&
++    next.deferTimes === DEFAULT_PSADT_CONFIG.deferTimes && next.forceCloseProcessesCountdown == null;
++  if (firstOptIn || updates.deferByDaysOnly === true) {
++    next.deferByDaysOnly = true;
++    next.deferDays ||= DEFAULT_INSTALLATION_POLICY.days;
++    next.deferTimes = 1000;
++    next.closeCountdown = Math.max(next.closeCountdown ?? 0, 300);
++  }
 +  if (config.deferByDaysOnly && (!next.allowDefer || !next.deferByDaysOnly)) {
 +    next.deferByDaysOnly = false;
 +    next.deferTimes = DEFAULT_PSADT_CONFIG.deferTimes;
@@ -7497,10 +7555,10 @@ index 000000000..5b0a10c51
 +}
 diff --git a/packager/tests/installation-policy-contract.ts b/packager/tests/installation-policy-contract.ts
 new file mode 100644
-index 000000000..572e14c61
+index 000000000..9bbb5f9be
 --- /dev/null
 +++ b/packager/tests/installation-policy-contract.ts
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,50 @@
 +import { expect, it } from 'vitest';
 +import { applyInstallationPolicy } from '../../lib/hrm/installation-policy';
 +import { DEFAULT_PSADT_CONFIG, type PSADTConfig } from '../../types/psadt';
@@ -7523,13 +7581,31 @@ index 000000000..572e14c61
 +    expect(script.split('function Uninstall-ADTDeployment')[1]).toContain(saved.uninstallCommand);
 +    expect(script).not.toMatch(/-DeferTimes|-DeferDeadline|-ForceCloseProcessesCountdown|\b1000\b|2025-01-01/i);
 +    if (mode === 'prompt') {
++      expect(welcome).toContain('-DeferRunInterval 04:00:00');
++      expect(script.match(/-DeferRunInterval/g)).toHaveLength(1);
 +      expect(welcome).toContain('-AllowDeferCloseProcesses');
 +      expect(welcome).toMatch(/-DeferDays 3(?:\s|$)/);
 +      expect(welcome).toContain('-CloseProcessesCountdown 300');
 +      expect(welcome).not.toContain('-Silent');
 +    } else {
 +      expect(welcome).toContain('-Silent');
-+      expect(script).not.toMatch(/-AllowDefer|-DeferDays/i);
++      expect(script).not.toMatch(/-AllowDefer|-DeferDays|-DeferRunInterval/i);
 +    }
++  }, 30_000);
++
++  it('keeps the one-day deadline with quiet retries even without a close list', () => {
++    const config = applyInstallationPolicy(DEFAULT_PSADT_CONFIG, { mode: 'prompt', days: 1 })!;
++    const script = generate(config);
++    const welcome = script.match(/^\s*Show-ADTInstallationWelcome .+$/m)?.[0];
++    expect(welcome).toContain('-AllowDefer ');
++    expect(welcome).toMatch(/-DeferDays 1(?:\s|$)/);
++    expect(welcome).toContain('-DeferRunInterval 04:00:00');
++    expect(script).not.toContain('-DeferTimes');
++  }, 30_000);
++
++  it('does not change custom count limits', () => {
++    const script = generate({ ...DEFAULT_PSADT_CONFIG, allowDefer: true, deferTimes: 2, deployMode: 'Auto' });
++    expect(script).toContain('-DeferTimes 2');
++    expect(script).not.toContain('-DeferRunInterval');
 +  }, 30_000);
 +}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Start new postponement choices at one day. Day-only packages suppress repeat
+  prompts for four hours without extending the deadline. After expiry, the
+  next Required install attempt proceeds without offering postponement.
 - Group navigation by task. Intune apps includes copies created outside IntuneGet.
   Each app has Overview, Assignments, Updates and History, with lifecycle actions
   under More actions. Group and date editors warn before discarding drafts.
