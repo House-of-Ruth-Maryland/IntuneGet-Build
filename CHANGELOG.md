@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use Node.js 26.15.1 for both Docker stages and the patched app checks to fix
+  CVE-2026-143945. The official image moves from Alpine 3.23 to 3.24.
 - Update semver to 7.8.6 in the app and packager, and to 6.3.2 for development
   tools that require version 6, to address GHSA-rfgr-cjwv-66j6.
 - Search Intune apps from any page by name, publisher, version or known package ID.
