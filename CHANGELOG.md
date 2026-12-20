@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Search all Help guides from the app search box. Back restores the search
+  and topic without including either in the shared guide link.
+- Clarify update scope, deadlines, postponements, setup in Intune, removal,
+  retirement and reporting across the 23 guides. Show the groups and dates
+  affected before administrators confirm changes.
+- Close the confirmation after Cancel or Dismiss and show any error on the
+  affected deployment. Help illustrates cancellation and prioritizes exact
+  task searches for postponement, assignment types and cancellation.
 - Start new postponement choices at one day. Day-only packages suppress repeat
   prompts for four hours without extending the deadline. After expiry, the
   next Required install attempt proceeds without offering postponement.

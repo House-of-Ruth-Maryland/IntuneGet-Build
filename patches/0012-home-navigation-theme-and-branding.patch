@@ -2581,7 +2581,7 @@ index 27c710577..776a9b69c 100644
        />
      </>
 diff --git a/components/dashboard/CommandPalette.tsx b/components/dashboard/CommandPalette.tsx
-index 33d0890cc..3614361da 100644
+index 33d0890cc..6cf6de467 100644
 --- a/components/dashboard/CommandPalette.tsx
 +++ b/components/dashboard/CommandPalette.tsx
 @@ -2,8 +2,9 @@
@@ -2589,13 +2589,14 @@ index 33d0890cc..3614361da 100644
  import { T } from 'gt-next';
  import { useState, useEffect, useCallback } from 'react';
 -import { useRouter } from 'next/navigation';
+-import { Command } from 'cmdk';
 +import { useRouter, usePathname } from 'next/navigation';
- import { Command } from 'cmdk';
++import { Command, defaultFilter } from 'cmdk';
 +import * as Dialog from '@radix-ui/react-dialog';
  import {
    LayoutDashboard,
    Package,
-@@ -13,50 +14,92 @@ import {
+@@ -13,116 +14,191 @@ import {
    ArrowUpCircle,
    BarChart3,
    Settings,
@@ -2614,6 +2615,8 @@ index 33d0890cc..3614361da 100644
 +import { useMspOptional } from '@/hooks/useMspOptional';
 +import { appWorkspaceUrl } from '@/lib/hrm/rollout-workspace';
 +import { hrmNavGroups } from '@/lib/hrm/navigation';
++import { HELP_GUIDES } from '@/lib/hrm/help-guides';
++import { searchHelpGuides } from '@/lib/hrm/help-navigation';
 
 -const NAVIGATION_ITEMS = [
 -  { name: 'Overview', href: '/dashboard', icon: LayoutDashboard, keywords: 'home dashboard overview' },
@@ -2625,6 +2628,9 @@ index 33d0890cc..3614361da 100644
 -  { name: 'Reports', href: '/dashboard/reports', icon: BarChart3, keywords: 'analytics reports charts' },
 -  { name: 'SCCM Migration', href: '/dashboard/sccm', icon: FolderSync, keywords: 'sccm migration configmgr' },
 -  { name: 'App Requests', href: '/dashboard/app-requests', icon: Lightbulb, keywords: 'suggestions requests vote' },
++const taskPhrases = new Set(HELP_GUIDES.flatMap(guide => [guide.title, ...guide.keywords])
++  .filter(task => task.includes(' ')).map(task => task.toLowerCase()));
++
 +function AppMatches({ search, select }: { search: string; select: (href: string) => void }) {
 +  const scope = useViewScope();
 +  const recent = recentApps(scope);
@@ -2694,6 +2700,16 @@ index 33d0890cc..3614361da 100644
 +    { name: 'Review current copy and install dates', href: `${pathname}#current-copy`, icon: Server, keywords: 'availability deadline restart grace saved current groups assignment edit groups add remove switch required available who gets it' },
 +  ] : [])];
    const [search, setSearch] = useState('');
++  const guideLinks = search.trim().length >= 3 ? searchHelpGuides(search).slice(0, 4).map(guide => {
++    const href = `/dashboard/help#${guide.id}`;
++    const shortcut = QUICK_LINKS.find(item => item.href === href);
++    return { name: shortcut?.name ?? guide.title, href, icon: LifeBuoy, keywords: shortcut?.keywords ?? '' };
++  }) : [];
++  const groups = [
++    ...NAVIGATION_GROUPS,
++    { label: 'Quick links', items: quickLinks.filter(item => !guideLinks.some(guide => guide.href === item.href)) },
++    ...(guideLinks.length ? [{ label: 'Help guides', items: guideLinks }] : []),
++  ];
 +  const modifierKey = useModifierKeyLabel();
  
    useEffect(() => {
@@ -2716,8 +2732,16 @@ index 33d0890cc..3614361da 100644
  
    const handleSelect = useCallback(
      (href: string) => {
-@@ -66,63 +109,68 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
-     [onOpenChange, router]
+       onOpenChange(false);
++      // Next's same-page pushState does not fire Help's hashchange listener.
++      if (pathname === '/dashboard/help' && href.startsWith('/dashboard/help#')) {
++        window.location.hash = href.slice(pathname.length);
++        return;
++      }
+       router.push(href);
+     },
+-    [onOpenChange, router]
++    [onOpenChange, pathname, router]
    );
  
 -  if (!open) return null;
@@ -2748,7 +2772,15 @@ index 33d0890cc..3614361da 100644
 +          onCloseAutoFocus={event => { if (restoreFocus) { event.preventDefault(); restoreFocus(); } }}
 +          className="fixed inset-x-4 top-16 sm:top-[20vh] z-[60] mx-auto max-w-lg rounded-xl border border-overlay/10 bg-bg-surface shadow-2xl overflow-hidden focus:outline-none">
 +          <Dialog.Title className="sr-only">Find an app, page or guide</Dialog.Title>
-+          <Command label="Find an app, page or guide" loop>
++          {/* Help already ranked these matches, including synonyms cmdk would filter out. */}
++          <Command label="Find an app, page or guide" loop
++            filter={(value, query, keywords) => {
++              if (value.startsWith('/dashboard/help#')) return 0.5;
++              const phrase = query.trim().toLowerCase();
++              // An exact task should not compete with unrelated fuzzy page matches.
++              if (taskPhrases.has(phrase) && !value.toLowerCase().includes(phrase)) return 0;
++              return defaultFilter(value, query, keywords);
++            }}>
            {/* Search input */}
            <div className="flex items-center gap-3 px-4 border-b border-overlay/5">
              <Search className="w-4 h-4 text-text-muted flex-shrink-0" />
@@ -2791,7 +2823,7 @@ index 33d0890cc..3614361da 100644
 -              ))}
 -            </Command.Group>
 +            {open && <AppMatches search={search.trim()} select={handleSelect} />}
-+            {[...NAVIGATION_GROUPS, { label: 'Quick links', items: quickLinks }].map(({ label, items }) => (
++            {groups.map(({ label, items }) => (
 +              <Command.Group
 +                key={label ?? 'Home'}
 +                value={label ?? 'Home'}
@@ -2801,7 +2833,7 @@ index 33d0890cc..3614361da 100644
 +                {items.map((item) => (
 +                  <Command.Item
 +                    key={item.name}
-+                    value={`${item.name} ${item.keywords}`}
++                    value={`${label === 'Help guides' ? item.href : item.name} ${item.keywords}`}
 +                    onSelect={() => handleSelect(item.href)}
 +                    className="flex items-center gap-3 px-2 py-2 text-sm text-text-secondary rounded-lg cursor-pointer data-[selected=true]:bg-overlay/5 data-[selected=true]:text-text-primary transition-colors"
 +                  >
@@ -2820,7 +2852,7 @@ index 33d0890cc..3614361da 100644
                  className="[&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.1em] [&_[cmdk-group-heading]]:text-text-muted [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:mt-2"
                >
                  {SHORTCUT_HINTS.map((hint) => (
-@@ -142,7 +190,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
+@@ -142,7 +218,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                            key={key}
                            className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium bg-overlay/10 rounded border border-overlay/5"
                          >
@@ -2829,7 +2861,7 @@ index 33d0890cc..3614361da 100644
                          </kbd>
                        ))}
                      </div>
-@@ -151,8 +199,9 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
+@@ -151,8 +227,9 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                </Command.Group>
              )}
            </Command.List>
@@ -3221,10 +3253,10 @@ index d834efe1b..499907e12 100644
              <T>Sign out</T>
 diff --git a/components/dashboard/__tests__/CommandPalette.test.ts b/components/dashboard/__tests__/CommandPalette.test.ts
 new file mode 100644
-index 000000000..38513302b
+index 000000000..a60a7fdc3
 --- /dev/null
 +++ b/components/dashboard/__tests__/CommandPalette.test.ts
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,128 @@
 +// @vitest-environment happy-dom
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 +import { act, createElement } from 'react';
@@ -3311,6 +3343,28 @@ index 000000000..38513302b
 +  it('closes with Escape', async () => {
 +    await key('Escape');
 +    expect(onOpenChange).toHaveBeenCalledWith(false);
++  });
++
++  it('changes the guide in an already open Help workspace', async () => {
++    state.path = '/dashboard/help';
++    await act(async () => root.render(createElement(CommandPalette, { open: true, onOpenChange })));
++    const link = [...document.querySelectorAll<HTMLElement>('[cmdk-item]')].find(el => el.textContent === 'Installation settings guide')!;
++    await act(async () => link.click());
++    expect(window.location.hash).toBe('#install-settings');
++    window.history.replaceState(null, '', window.location.pathname);
++  });
++
++  it.each([
++    ['cancel deployment', 'support'], ['required versus available', 'deploying'], ['app delay', 'install-settings'],
++    ['postpone installation', 'install-settings'], ['retire a managed app', 'retire'],
++  ])('opens the first Help result for %s directly', async (query, id) => {
++    await act(async () => {
++      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(), query);
++      input().dispatchEvent(new Event('input', { bubbles: true }));
++    });
++    const first = document.querySelector<HTMLElement>('[data-value^="/dashboard/help#"]')!;
++    await act(async () => first.click());
++    expect(push).toHaveBeenCalledWith(`/dashboard/help#${id}`);
 +  });
 +
 +  it.each([
