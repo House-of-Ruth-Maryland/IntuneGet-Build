@@ -9,6 +9,26 @@
 - Correct the isolated companion dialog's native structure packing on 64-bit Windows, check the interop layout before showing it, and keep rendering failures from being saved as user dismissals. Real dialog and install handoff acceptance remain pending; activation stays off.
 
 - Keep timed reminders inactive pending a supported install handoff. The Windows pilot verified saved choices and limits but found that repeated Retry exits eventually become an Intune failure during a long snooze. Add an isolated Windows companion prototype with signed user UI, a protected service ledger and a read-only prerequisite gate, so real target installs can remain silent. Native reporting, security and release-to-install latency still require pilot evidence. The server, hosted workflow and production feature switches do not activate this prototype; the existing draft reminder control stays hidden and defaults are unchanged.
+- Start new postponement choices at one day. Day-only packages suppress repeat
+  prompts for four hours without extending the deadline. After expiry, the
+  next Required install attempt proceeds without offering postponement.
+- Group navigation by task. Intune apps includes copies created outside IntuneGet.
+  Each app has Overview, Assignments, Updates and History, with lifecycle actions
+  under More actions. Group and date editors warn before discarding drafts.
+- Separate refreshing saved results from checking publishers. A manual check on
+  SQLite creates no automatic jobs unless the administrator chooses Check and
+  run updates. Results distinguish a check-only run from a run that created
+  no jobs. Scheduled automation continues independently.
+- Hold automatic updates that require postponement when packaging is not
+  configured. Installation policy shows how to resolve the hold and blocks
+  new postponement rules until packaging is available.
+- Manage the publishing window and default installation policy in Settings. App
+  updates shows their status and provides an immediate pause. Settings → Advanced
+  shows the latest 50 schedule and installation policy changes (SQLite migration 30).
+- Fix locally packaged automatic updates silently ignoring the postponement policy.
+  Explain when a prompt can appear, when the day limit starts and how retries work.
+- Use Node.js 26.15.1 for both Docker stages and the patched app checks to fix
+  CVE-2026-143945. The official image moves from Alpine 3.23 to 3.24.
 - Update semver to 7.8.6 in the app and packager, and to 6.3.2 for development
   tools that require version 6, to address GHSA-rfgr-cjwv-66j6.
 - Search Intune apps from any page by name, publisher, version or known package ID.
