@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stop the image build from uploading its build record and job summary, which
+  showed the registry address in a public run artifact. No change to the image.
 - Search all Help guides from the app search box. Back restores the search
   and topic without including either in the shared guide link.
 - Clarify update scope, deadlines, postponements, setup in Intune, removal,
