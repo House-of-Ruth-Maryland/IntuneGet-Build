@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Stop the image build uploading its build record and job summary, and build the image's
-  provenance in the smaller `min` mode. The image itself is otherwise unchanged.
+- Stop the image build uploading its build record and job summary, and leave out the
+  image's provenance attestation, so the build log no longer prints the commit details. The
+  image itself is otherwise unchanged.
 - Search all Help guides from the app search box. Back restores the search
   and topic without including either in the shared guide link.
 - Clarify update scope, deadlines, postponements, setup in Intune, removal,
