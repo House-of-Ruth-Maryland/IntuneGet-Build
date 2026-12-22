@@ -10,6 +10,10 @@
 - Close the confirmation after Cancel or Dismiss and show any error on the
   affected deployment. Help illustrates cancellation and prioritizes exact
   task searches for postponement, assignment types and cancellation.
+- Let Cancel release a deployment whose GitHub run was never recorded once it
+  has been inactive for 75 minutes. Before, Cancel always refused it, so a run
+  GitHub refused to start (for example over the Actions budget) left the
+  deployment active, and its automatic update stuck, indefinitely. Help explains it.
 - Start new postponement choices at one day. Day-only packages suppress repeat
   prompts for four hours without extending the deadline. After expiry, the
   next Required install attempt proceeds without offering postponement.
