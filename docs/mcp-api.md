@@ -38,28 +38,7 @@ All examples use fake data.
 
 ## Authentication
 
-Every request needs **both** of these. Anything missing or wrong gets an empty `401`, and the
-server reads nothing.
-
-1. `Authorization: Bearer <MCP_API_KEY>`. The key has at least 32 characters and is compared in
-   constant time, the same rules as `STATUS_REPORT_KEY`.
-2. `Cf-Access-Jwt-Assertion: <JWT>`. Cloudflare Access adds this header after it accepts the
-   Worker's service token (`CF-Access-Client-Id` and `CF-Access-Client-Secret`). The server checks
-   the RS256 signature against the team's keys (`https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`),
-   the issuer (`https://<ACCESS_TEAM_DOMAIN>`), the audience (`ACCESS_AUD`), the expiry, and that
-   `common_name` equals the service token's client ID (`MCP_ACCESS_CLIENT_ID`). A person's
-   Access login has no `common_name`, so it never passes.
-
-The API is off (always `401`) unless all five settings are present and well formed:
-`MCP_API_KEY`, `ACCESS_TEAM_DOMAIN` (must end in `.cloudflareaccess.com`), `ACCESS_AUD`,
-`MCP_ACCESS_CLIENT_ID` and the tenant (a GUID). The tenant is `HRM_TENANT_ID`, which sign-in
-also uses (patch 0056); a server set up before that can keep `MCP_TENANT_ID`, which is read when
-`HRM_TENANT_ID` is unset.
-
-Optional header `X-HRM-Requested-By: <email>` names the person who asked the Worker. The server
-writes it to its own log with the endpoint name (`[mcp-api] GET jobs for person@example.test`),
-only after both checks pass. Anything that is not a plain email is logged as `unknown`. It is never
-returned.
+Every request is authenticated; anything missing or wrong gets an empty `401`, and the server reads nothing. How, and the server settings that turn the API on, are in HRM's private IT notes.
 
 ## Endpoints
 
@@ -383,7 +362,7 @@ The Worker's `src/intuneget/contract.ts` was written before this API. These answ
 | `/pilots` | `updatedAt` | always `null` | Not recorded. |
 | `/update-schedule` | `paused` required | without SQLite, `supported: false` and `paused: false` | HRM's server always runs SQLite; this only covers a future move. |
 | all | extra fields | `statusFile`, `diskPercentUsed`, `newestAppId`, `previousVersion`, `checkedAt`, `detectedAt`, `errorCategory`, `automatic`, `total`, `pilotId`, `wingetId`, `previousAppId`, `newAppId`, `jobStatus`, `enabled`, `supported` | Safe to drop. Add them to the Worker's schema to show them. |
-| all | four settings on the server | five: the tenant too (`HRM_TENANT_ID`) | The Access service token carries no Intune tenant, and the server can serve more than one, so the tenant is set on purpose. |
+| all | the server's settings | one more setting: the tenant | The Access service token carries no Intune tenant, and the server can serve more than one, so the tenant is set on purpose. |
 
 
 ## App workspace and discovery contract extension
