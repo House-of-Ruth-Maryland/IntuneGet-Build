@@ -9,6 +9,21 @@
 - Correct the isolated companion dialog's native structure packing on 64-bit Windows, check the interop layout before showing it, and keep rendering failures from being saved as user dismissals. Real dialog and install handoff acceptance remain pending; activation stays off.
 
 - Keep timed reminders inactive pending a supported install handoff. The Windows pilot verified saved choices and limits but found that repeated Retry exits eventually become an Intune failure during a long snooze. Add an isolated Windows companion prototype with signed user UI, a protected service ledger and a read-only prerequisite gate, so real target installs can remain silent. Native reporting, security and release-to-install latency still require pilot evidence. The server, hosted workflow and production feature switches do not activate this prototype; the existing draft reminder control stays hidden and defaults are unchanged.
+- Stop the image build uploading its build record and job summary, leave the image's
+  provenance attestation out, and keep the commit details out of the build log. The image
+  itself is otherwise unchanged.
+- Search all Help guides from the app search box. Back restores the search
+  and topic without including either in the shared guide link.
+- Clarify update scope, deadlines, postponements, setup in Intune, removal,
+  retirement and reporting across the 23 guides. Show the groups and dates
+  affected before administrators confirm changes.
+- Close the confirmation after Cancel or Dismiss and show any error on the
+  affected deployment. Help illustrates cancellation and prioritizes exact
+  task searches for postponement, assignment types and cancellation.
+- Let Cancel release a deployment whose GitHub run was never recorded once it
+  has been inactive for 75 minutes. Before, Cancel always refused it, so a run
+  GitHub refused to start (for example over the Actions budget) left the
+  deployment active, and its automatic update stuck, indefinitely. Help explains it.
 - Start new postponement choices at one day. Day-only packages suppress repeat
   prompts for four hours without extending the deadline. After expiry, the
   next Required install attempt proceeds without offering postponement.
@@ -724,8 +739,7 @@ Production runs v0.8.5-hrm.10.
 
 - IntuneGet publishes a status report for HRM's IT dashboard at `/api/status-report`: server
   problems, failed and stuck packaging jobs, and apps deployed per day. Counts only, behind its own
-  report key (patch 0027). Needs `STATUS_REPORT_KEY` on the VM and a Cloudflare Access bypass for
-  that path before the dashboard can read it.
+  report key (patch 0027). Setup is in HRM's private IT notes.
 
 ## 2026-11-03
 
