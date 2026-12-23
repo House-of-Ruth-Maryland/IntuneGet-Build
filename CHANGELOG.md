@@ -7,6 +7,8 @@
   app still fails the test.
 - Server status ignores unrelated folders when showing the latest deploy backup.
   Install the updated status script to see this fix and skipped self-test reads.
+- Update es-toolkit, used by the charts, to 1.54.0 for advisory GHSA-mc5p-3gj7-h877. IntuneGet
+  never called the affected function. No other package version changes.
 
 - Stop the image build uploading its build record and job summary, leave the image's
   provenance attestation out, and keep the commit details out of the build log. The image
