@@ -48,13 +48,20 @@ export function scan(file, text) {
     if (isPatch) {
       if (!line.startsWith('+') || line.startsWith('+++')) return;
     }
+    // Common Controls uses a four-part assembly version, not a network address.
+    const inspected = file === 'companion/Ui/app.manifest' && line.includes('name="Microsoft.Windows.Common-Controls"')
+      ? line.replace('version="6.0.0.0"', '')
+      : line;
     const rules = [...everywhere, ...(isPatch ? [] : notesOnly), ...(designFiles(file) ? designNotes : [])];
     for (const [kind, re] of rules) {
-      if (re.test(line)) findings.push({ file, line: i + 1, kind });
+      if (re.test(inspected)) findings.push({ file, line: i + 1, kind });
     }
     if (!isPatch) {
       for (const m of line.matchAll(GUID)) {
-        if (!isPlaceholderGuid(m[0])) findings.push({ file, line: i + 1, kind: 'ID (GUID) that is not an obvious placeholder' });
+        // Public Windows SDK constant WINTRUST_ACTION_GENERIC_VERIFY_V2.
+        const isWinTrustAction = file === 'companion/Shared/Windows.cs' &&
+          m[0].toLowerCase() === '00aac56b-cd44-11d0-8cc2-00c04fc295ee';
+        if (!isWinTrustAction && !isPlaceholderGuid(m[0])) findings.push({ file, line: i + 1, kind: 'ID (GUID) that is not an obvious placeholder' });
       }
     }
   });

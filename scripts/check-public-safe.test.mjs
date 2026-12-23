@@ -38,3 +38,18 @@ test('keeps server and access design out of public notes', () => {
   assert.ok(kinds('docs/x.md', 'see /opt/' + 'intuneget/.env.local').includes('server path'));
   assert.deepEqual(scan('patches/x.patch', '+// bypass the cache\n'), []);
 });
+
+test('allows exact Windows SDK constants while checking other values in the same files', () => {
+  const trust = '00AAC56B-CD44-11d0-8CC2-00C04FC295EE';
+  const other = '3f9c2a7e-51b4-4d1e-8a60-7c2b9e0d4f15';
+  const source = 'companion/Shared/Windows.cs';
+  assert.deepEqual(scan(source, trust), []);
+  assert.equal(scan(source, trust + ' ' + other).length, 1);
+  assert.equal(scan('a.md', trust).length, 1);
+
+  const manifest = 'companion/Ui/app.manifest';
+  const assembly = '<assemblyIdentity name="Microsoft.Windows.Common-Controls" version="6.0.0.0"/>';
+  assert.deepEqual(scan(manifest, assembly), []);
+  assert.equal(scan(manifest, assembly + ' 8.8.8.8').length, 1);
+  assert.equal(scan(manifest, 'address="6.0.0.0"').length, 1);
+});
