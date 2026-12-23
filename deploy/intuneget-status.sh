@@ -41,10 +41,7 @@ access_limited=$([ -n "$container" ] && docker inspect -f '{{range .Config.Env}}
 # Patch 0057: the app's "Version sync after deploy" verdict, read with the cron secret (sent from the
 # root-only header file, never on the command line). Empty when the app or the header isn't there.
 version_sync=$([ -r "$CRON_HEADER" ] && curl -fsS --max-time 10 -H @"$CRON_HEADER" "$APP_URL/api/cron/version-sync-status" 2>/dev/null || true)
-backup=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -n 1)
-backup_kb=$([ -n "$backup" ] && du -sk "$backup" | cut -f1 || true)
-
-export IMAGE="$image" STARTED="$started" BACKUP="${backup##*/}" BACKUP_KB="$backup_kb" \
+export IMAGE="$image" STARTED="$started" BACKUP_DIR \
   DEPLOY_JSON="$(cat "$STATE_DIR/status.json" 2>/dev/null || true)" \
   DISK="$(df -Pk "$(dirname "$OUT")" | awk 'NR==2 {print $2" "$3}')" \
   CHECK_RUN="$(unit_run intuneget-cron@check-updates.service)" \
@@ -65,7 +62,7 @@ export IMAGE="$image" STARTED="$started" BACKUP="${backup##*/}" BACKUP_KB="$back
 
 tmp=$(mktemp "$(dirname "$OUT")/.hrm-status.XXXXXX")
 python3 -I - > "$tmp" <<'PY'
-import json, os, re
+import json, os, re, subprocess
 from datetime import datetime, timezone
 
 def run(value):
@@ -77,9 +74,19 @@ def run(value):
         parsed = m.group(1).replace(' ', 'T') + 'Z'
     return {'result': result or None, 'at': parsed}
 
-def backup_time(name):
-    m = re.match(r'(\d{8}T\d{6}Z)', name or '')
-    return datetime.strptime(m.group(1), '%Y%m%dT%H%M%SZ').strftime('%Y-%m-%dT%H:%M:%SZ') if m else None
+def last_backup():
+    # Only directories created by backup() in intuneget-deploy.sh.
+    with os.scandir(os.environ['BACKUP_DIR']) as entries:
+        paths = sorted(entry.path for entry in entries if entry.is_dir(follow_symlinks=False)
+                       and re.fullmatch(r'\d{8}T\d{6}Z-\d+-from-.+', entry.name))
+    for path in reversed(paths):
+        try:
+            at = datetime.strptime(os.path.basename(path)[:16], '%Y%m%dT%H%M%SZ')
+        except ValueError:
+            continue
+        kb = subprocess.check_output(['du', '-sk', '--', path]).split()[0]
+        return {'at': at.strftime('%Y-%m-%dT%H:%M:%SZ'), 'sizeKb': int(kb)}
+    return None
 
 def json_lines(raw):
     out = []
@@ -130,6 +137,10 @@ def self_test():
     failed = [c for c in (results[-1].get('checks') or []) if not c.get('ok')] if results else []
     # Patch 0058: names only, never Graph's error text (that stays in the self-test's journal).
     detail = ' '.join(f"Couldn't read {str(c.get('name') or 'Intune')[:60]}." for c in failed[:5])
+    if results and results[-1].get('tenants') == 0:
+        detail = 'No tracked apps to test.'
+    elif results and results[-1].get('skippedTenants'):
+        detail = (detail + ' No tracked app remains in one or more tenants. Skipped app reads there.').strip()
     return {'ok': not failed, 'at': unit['at'], 'detail': detail or None}
 
 def scheduled_updates():
@@ -196,7 +207,7 @@ print(json.dumps({
     'version': image.rsplit(':', 1)[-1] if ':' in image else None,
     'startedAt': os.environ['STARTED'] or None,
     'lastDeploy': {k: deploy.get(k) for k in ('time', 'result', 'from', 'to')} if deploy else None,
-    'lastBackup': {'at': backup_time(os.environ['BACKUP']), 'sizeKb': int(os.environ['BACKUP_KB'] or 0)} if os.environ['BACKUP'] else None,
+    'lastBackup': last_backup(),
     'disk': {'totalKb': total_kb, 'usedKb': used_kb},
     'updateCheck': run(os.environ['CHECK_RUN']),
     'notifications': run(os.environ['NOTIFY_RUN']),

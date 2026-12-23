@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The daily Intune self-test skips deleted copies and checks a tracked app still in
+  Intune. It reports skipped reads when none remain. An unreadable list or listed
+  app still fails the test.
+- Server status ignores unrelated folders when showing the latest deploy backup.
+  Install the updated status script to see this fix and skipped self-test reads.
+
 - Stop the image build uploading its build record and job summary, leave the image's
   provenance attestation out, and keep the commit details out of the build log. The image
   itself is otherwise unchanged.
