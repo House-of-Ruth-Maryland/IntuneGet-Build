@@ -73,6 +73,27 @@ class StatusFileTest(unittest.TestCase):
         subprocess.run(['bash', str(STATUS_SCRIPT)], env=self.env, check=True, capture_output=True)
         return json.loads(self.out.read_text())['checks']
 
+    def test_only_timestamped_deploy_backups_count(self):
+        root = Path(self.env['BACKUP_DIR'])
+        (root / 'scratch').mkdir()
+        self.write_status()
+        self.assertIsNone(json.loads(self.out.read_text())['lastBackup'])
+        for date in ('20261001', '20261101', '20269999'):
+            (root / f'{date}T120000Z-123-from-example').mkdir()
+        self.write_status()
+        self.assertEqual(json.loads(self.out.read_text())['lastBackup']['at'], '2026-11-01T12:00:00Z')
+
+    def test_skipped_app_reads_show_detail_without_masking_failures(self):
+        (self.bin / 'systemctl').write_text((self.bin / 'systemctl').read_text().replace('echo disabled', 'echo enabled'))
+        self.env['FAKE_UNIT_RUN'] = 'success|' + datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        for failed in (False, True):
+            result = {'skippedTenants': 1, 'checks': [{'name': 'App list', 'ok': not failed}]}
+            (self.bin / 'journalctl').write_text("#!/bin/sh\necho '" + json.dumps(result) + "'\n")
+            check = self.write_status()['intuneSelfTest']
+            self.assertEqual(check['ok'], not failed)
+            self.assertIn('No tracked app', check['detail'])
+            self.assertEqual("Couldn't read App list" in check['detail'], failed)
+
     def test_copies_a_failing_verdict(self):
         self.body.write_text(json.dumps({'versionSync': {
             'ok': False, 'at': '2026-11-03T10:00:00.000Z',

@@ -3689,17 +3689,17 @@ index 000000000..c611d3dbb
 +});
 diff --git a/lib/hrm/__tests__/intune-self-test.test.ts b/lib/hrm/__tests__/intune-self-test.test.ts
 new file mode 100644
-index 000000000..072d202b0
+index 000000000..c2b3ab27e
 --- /dev/null
 +++ b/lib/hrm/__tests__/intune-self-test.test.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,65 @@
 +import { describe, expect, it, vi } from 'vitest';
 +import { runIntuneSelfTest } from '../intune-self-test';
 +const A = '11111111-1111-4111-8111-111111111111';
 +const app = { tenantId: 'tenant', appId: A, wingetId: 'Example.App', displayName: 'Example', version: '1' };
-+function graph(fail?: (url: string) => boolean) {
++function graph(fail?: (url: string) => boolean, status = 400) {
 +  return vi.fn(async (url: string) => {
-+    if (fail?.(url)) return new Response(JSON.stringify({ error: { code: 'BadRequest' } }), { status: 400 });
++    if (fail?.(url)) return new Response(JSON.stringify({ error: { code: 'BadRequest' } }), { status });
 +    if (url.includes('retrieveDeviceAppInstallationStatusReport')) return Response.json({ Schema: [{ Column: 'AppInstallState' }], Values: [['Installed']], TotalRowCount: 1 });
 +    if (url.endsWith('/assignments')) return Response.json({ value: [] });
 +    if (url.includes(`mobileApps/${A}`)) return Response.json({ id: A, '@odata.type': '#microsoft.graph.win32LobApp', displayVersion: '1' });
@@ -3711,6 +3711,38 @@ index 000000000..072d202b0
 +    const result = await runIntuneSelfTest([app, { ...app, appId: '22222222-2222-4222-8222-222222222222' }], { token: async () => 'token', fetchImpl: graph() });
 +    expect(result).toMatchObject({ ok: true, tenants: 1 });
 +    expect(result.checks.map((c) => c.name)).toEqual(['App list', 'App and groups', 'Install results', 'Pilot reads']);
++  });
++  it('uses a listed app even when the first tracked copy was deleted', async () => {
++    const deleted = { ...app, appId: '22222222-2222-4222-8222-222222222222' };
++    const fetchImpl = graph((url) => url.includes(deleted.appId), 404);
++    const result = await runIntuneSelfTest([deleted, app], { token: async () => 'token', fetchImpl });
++    expect(result.checks.filter((c) => !c.ok).map((c) => c.name)).toEqual([]);
++    expect(result.checks).toHaveLength(4);
++    expect(JSON.stringify(vi.mocked(fetchImpl).mock.calls)).not.toContain(deleted.appId);
++  });
++  it('reports skipped tenants without claiming app reads passed', async () => {
++    const gone = { ...app, tenantId: 'other', appId: '22222222-2222-4222-8222-222222222222' };
++    const fetchImpl = graph();
++    const deps = { token: async () => 'token', fetchImpl };
++    expect(await runIntuneSelfTest([gone], deps)).toEqual({
++      ok: true, tenants: 1, skippedTenants: 1, checks: [{ name: 'App list', ok: true }],
++    });
++    expect(fetchImpl).toHaveBeenCalledTimes(1);
++    const mixed = await runIntuneSelfTest([gone, app], deps);
++    expect(mixed).toMatchObject({ ok: true, tenants: 2, skippedTenants: 1 });
++    expect(mixed.checks).toHaveLength(5);
++  });
++  it('fails when the app list cannot be read', async () => {
++    const fetchImpl = graph(() => true);
++    expect(await runIntuneSelfTest([app], { token: async () => 'token', fetchImpl })).toMatchObject({
++      ok: false, skippedTenants: 0, checks: [{ name: 'App list', ok: false }],
++    });
++    expect(fetchImpl).toHaveBeenCalledTimes(1);
++  });
++  it('fails when a listed app returns 404', async () => {
++    const result = await runIntuneSelfTest([app], { token: async () => 'token', fetchImpl: graph((url) => url.includes(A), 404) });
++    expect(result.ok).toBe(false);
++    expect(result.checks.filter((c) => !c.ok).map((c) => c.name)).toEqual(['App and groups', 'Pilot reads']);
 +  });
 +  it('names the read that Microsoft changed, with a status-only reason', async () => {
 +    const result = await runIntuneSelfTest([app], { token: async () => 'token', fetchImpl: graph((url) => url.includes('reports/')) });
@@ -4844,10 +4876,10 @@ index 000000000..1ad218fb5
 +}
 diff --git a/lib/hrm/intune-self-test.ts b/lib/hrm/intune-self-test.ts
 new file mode 100644
-index 000000000..a2f492676
+index 000000000..0d37fb9b5
 --- /dev/null
 +++ b/lib/hrm/intune-self-test.ts
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,56 @@
 +/**
 + * HRM patch 0032: a daily read-only test of every Intune request the server depends on.
 + *
@@ -4864,7 +4896,7 @@ index 000000000..a2f492676
 +import { pilotGraph } from './pilot-graph';
 +
 +export interface SelfTestCheck { name: string; ok: boolean; error?: string }
-+export interface SelfTestResult { ok: boolean; tenants: number; checks: SelfTestCheck[] }
++export interface SelfTestResult { ok: boolean; tenants: number; skippedTenants: number; checks: SelfTestCheck[] }
 +interface Tracked { tenantId: string; appId: string; wingetId: string; displayName: string; version: string }
 +
 +const reason = (error: unknown) => (error instanceof Error ? error.message : 'Failed').replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gi, '<id>').slice(0, 120);
@@ -4873,24 +4905,36 @@ index 000000000..a2f492676
 +  token?: (tenant: string) => Promise<string | null>; fetchImpl?: typeof fetch;
 +} = {}): Promise<SelfTestResult> {
 +  const getToken = deps.token ?? getServicePrincipalToken;
-+  const byTenant = new Map<string, Tracked>();
-+  for (const app of tracked) if (!byTenant.has(app.tenantId)) byTenant.set(app.tenantId, app);
++  const byTenant = new Map<string, Tracked[]>();
++  for (const app of tracked) {
++    const apps = byTenant.get(app.tenantId);
++    if (apps) apps.push(app);
++    else byTenant.set(app.tenantId, [app]);
++  }
++  let skippedTenants = 0;
 +  const checks: SelfTestCheck[] = [];
 +  const check = async (name: string, run: () => Promise<unknown>) => {
 +    try { await run(); checks.push({ name, ok: true }); }
 +    catch (error) { checks.push({ name, ok: false, error: reason(error) }); }
 +  };
-+  for (const app of byTenant.values()) {
-+    const token = await getToken(app.tenantId).catch(() => null);
++  for (const [tenantId, apps] of byTenant) {
++    const token = await getToken(tenantId).catch(() => null);
 +    if (!token) { checks.push({ name: 'Intune sign-in', ok: false, error: 'No Intune token' }); continue; }
++    const ids = await listWin32AppIds(tenantId, { token: async () => token, fetchImpl: deps.fetchImpl }).catch(() => null);
++    if (!ids) {
++      checks.push({ name: 'App list', ok: false, error: 'App list could not be read completely' });
++      continue;
++    }
++    checks.push({ name: 'App list', ok: true });
++    const app = apps.find((candidate) => ids.has(candidate.appId.toLowerCase()));
++    if (!app) { skippedTenants++; continue; }
 +    const signal = AbortSignal.timeout(30000);
-+    await check('App list', async () => { if (!(await listWin32AppIds(app.tenantId, { token: async () => token, fetchImpl: deps.fetchImpl }))) throw new Error('App list could not be read completely'); });
 +    await check('App and groups', async () => { const o = await readObservation(app, token, signal, deps.fetchImpl); if (!o.exists) throw new Error('Tracked app not found'); });
 +    await check('Install results', () => fetchInstallCounts(token, app.appId, deps.fetchImpl));
 +    const graph = pilotGraph(token, deps.fetchImpl);
 +    await check('Pilot reads', async () => { await graph.app(app.appId); await graph.assignments(app.appId); });
 +  }
-+  return { ok: checks.every((c) => c.ok), tenants: byTenant.size, checks };
++  return { ok: checks.every((c) => c.ok), tenants: byTenant.size, skippedTenants, checks };
 +}
 diff --git a/lib/hrm/inventory-link.ts b/lib/hrm/inventory-link.ts
 new file mode 100644
