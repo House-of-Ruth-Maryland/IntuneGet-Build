@@ -321,10 +321,17 @@ index 000000000..0171768b4
 +    } finally { $document.Dispose() }
 +}
 diff --git a/.github/workflows-reference/package-intunewin.yml b/.github/workflows-reference/package-intunewin.yml
-index 9dba05d19..fceb5f6a1 100644
+index 9dba05d19..8974df08c 100644
 --- a/.github/workflows-reference/package-intunewin.yml
 +++ b/.github/workflows-reference/package-intunewin.yml
-@@ -20,6 +20,7 @@ jobs:
+@@ -1,4 +1,6 @@
+ name: Create and Deploy IntuneWin Package
++# IntuneGet finds its run by this exact title; without it, no run ID is recorded.
++run-name: Package ${{ github.event.client_payload.job.jobId }}
+
+ on:
+   repository_dispatch:
+@@ -20,6 +22,7 @@ jobs:
        # Map client_payload to environment variables for use in steps
        # Payload is grouped into: job, app, installer, config (GitHub limits to 10 top-level properties)
        JOB_ID: ${{ github.event.client_payload.job.jobId }}
@@ -332,7 +339,7 @@ index 9dba05d19..fceb5f6a1 100644
        TENANT_ID: ${{ github.event.client_payload.job.tenantId }}
        CALLBACK_URL: ${{ github.event.client_payload.job.callbackUrl }}
        WINGET_ID: ${{ github.event.client_payload.app.wingetId }}
-@@ -43,6 +44,8 @@ jobs:
+@@ -43,6 +46,8 @@ jobs:
        DETECTION_RULES: ${{ github.event.client_payload.config.detectionRules }}
        REQUIREMENT_RULES: ${{ github.event.client_payload.config.requirementRules }}
        ASSIGNMENTS: ${{ github.event.client_payload.config.assignments }}
@@ -341,10 +348,10 @@ index 9dba05d19..fceb5f6a1 100644
        CATEGORIES: ${{ github.event.client_payload.config.categories }}
        ESP_PROFILES: ${{ github.event.client_payload.config.espProfiles }}
        RELATIONSHIPS: ${{ github.event.client_payload.config.relationships }}
-@@ -1176,6 +1179,25 @@ jobs:
+@@ -1176,6 +1181,25 @@ jobs:
          run: |
            & "$env:GITHUB_WORKSPACE\intuneget\.github\scripts\Create-PSADTPackage.ps1"
- 
+
 +          # HRM: the pinned upstream generator predates day-only automatic update policies.
 +          $choice = if ($env:PSADT_CONFIG) { $env:PSADT_CONFIG | ConvertFrom-Json -AsHashtable } else { @{} }
 +          if ($choice.deferByDaysOnly -eq $true) {
@@ -367,7 +374,7 @@ index 9dba05d19..fceb5f6a1 100644
        - name: Create IntuneWin package
          env:
            CALLBACK_SECRET: ${{ secrets.CALLBACK_SECRET }}
-@@ -1689,8 +1711,8 @@ jobs:
+@@ -1689,8 +1713,8 @@ jobs:
              description = $descriptionWithSource
              largeIcon = $largeIcon
              fileName = "$env:PACKAGE_FILENAME"
@@ -378,7 +385,7 @@ index 9dba05d19..fceb5f6a1 100644
              applicableArchitectures = $mappedApplicableArchitecture
              installExperience = @{
                runAsAccount = if ($env:INSTALL_SCOPE -eq "user") { "user" } else { "system" }
-@@ -1702,6 +1724,10 @@ jobs:
+@@ -1702,6 +1726,10 @@ jobs:
                @{ returnCode = 3010; type = "softReboot" }
                @{ returnCode = 1641; type = "hardReboot" }
                @{ returnCode = 1618; type = "retry" }
@@ -389,7 +396,7 @@ index 9dba05d19..fceb5f6a1 100644
                @{ returnCode = 60012; type = "retry" }  # No user logged in - retry later for per-user installs
              )
              rules = $graphRules
-@@ -2329,8 +2355,18 @@ jobs:
+@@ -2329,8 +2357,18 @@ jobs:
            if ($hasExplicitAssignments) {
              # Use explicitly configured assignments
              $assignments = $assignmentsJson | ConvertFrom-Json
@@ -402,16 +409,16 @@ index 9dba05d19..fceb5f6a1 100644
 +            if ($env:PSADT_CONFIG -and $env:PSADT_CONFIG -ne '{}') {
 +              try { $restartGraceSupported = [string](($env:PSADT_CONFIG | ConvertFrom-Json -AsHashtable).restartBehavior) -cin @('Force', 'Prompt', 'Defer') } catch { $restartGraceSupported = $false }
 +            }
- 
+
              foreach ($assignment in $assignments) {
 +              $assignmentIndex++
                $target = switch ($assignment.type) {
                  'allUsers' {
                    @{ '@odata.type' = '#microsoft.graph.allLicensedUsersAssignmentTarget' }
-@@ -2384,59 +2420,43 @@ jobs:
+@@ -2384,59 +2422,43 @@ jobs:
                  }
                }
- 
+
 +              if ($assignmentsJson -match '"(installTimeSettings|restartSettings)"') {
 +                try {
 +                  if ($null -eq $assignmentsDocument) {
@@ -497,8 +504,8 @@ index 9dba05d19..fceb5f6a1 100644
 +              throw "Assignment carry-over stopped before applying groups: $($_.Exception.Message)"
              }
            }
- 
-@@ -2901,4 +2921,3 @@ jobs:
+
+@@ -2901,4 +2923,3 @@ jobs:
              "Check the [workflow logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details."
            ) -join "`n"
            $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

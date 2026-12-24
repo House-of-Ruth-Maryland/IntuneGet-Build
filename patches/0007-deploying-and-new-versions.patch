@@ -1963,13 +1963,13 @@ index 000000000..b8b7619d3
 +  });
 +});
 diff --git a/app/api/package/cancel/route.ts b/app/api/package/cancel/route.ts
-index 98f894f82..4ff57ebee 100644
+index 98f894f82..19909cf19 100644
 --- a/app/api/package/cancel/route.ts
 +++ b/app/api/package/cancel/route.ts
 @@ -3,6 +3,7 @@
   * Cancels pending or in-process packaging jobs
   */
- 
+
 +import { isTerminalDeployment } from '@/lib/hrm/deployment-status';
  import { NextRequest, NextResponse } from 'next/server';
  import { createServerClient } from '@/lib/supabase';
@@ -1980,10 +1980,10 @@ index 98f894f82..4ff57ebee 100644
  import { handleAutoUpdateJobCompletion } from '@/lib/auto-update/cleanup';
 +import { STALE_JOB_TIMEOUT_MINUTES } from '@/lib/stale-jobs';
  import type { Database } from '@/types/database';
- 
+
  interface CancelRequestBody {
 @@ -81,8 +83,7 @@ export async function POST(request: NextRequest) {
- 
+
      // If dismiss is set for a terminal job, soft-archive it. The row remains
      // available to upload history and update-policy audit references.
 -    const terminalStatuses = ['completed', 'failed', 'qa_failed', 'cancelled', 'duplicate_skipped', 'deployed'];
@@ -1992,17 +1992,18 @@ index 98f894f82..4ff57ebee 100644
        // Run auto-update cleanup before deleting (defense-in-depth for stuck jobs)
        if (typedJob.is_auto_update) {
          const dismissStatus = (typedJob.status === 'deployed' || typedJob.status === 'duplicate_skipped')
-@@ -134,7 +135,13 @@ export async function POST(request: NextRequest) {
+@@ -133,8 +134,14 @@ export async function POST(request: NextRequest) {
+     // Attempt to cancel GitHub workflow if run ID exists and job is still active
      let githubCancelResult = null;
      const isActiveJob = CANCELLABLE_STATUSES.includes(typedJob.status);
++    const lastActivity = Date.parse(typedJob.updated_at || typedJob.created_at);
++    const silentPastTimeout = Date.now() - lastActivity >= STALE_JOB_TIMEOUT_MINUTES * 60_000;
      if (isActiveJob && isGitHubActionsConfigured()) {
 -      if (!typedJob.github_run_id) {
 +      // HRM: a run that was never recorded can't be cancelled on GitHub. Once the
 +      // job has been silent past the stale timeout (longer than the workflow's own
 +      // limit), any run has ended, so release it locally like stale cleanup does.
 +      // Without that, a job GitHub refused to start stayed active forever.
-+      const lastActivity = Date.parse(typedJob.updated_at || typedJob.created_at);
-+      const silentPastTimeout = Date.now() - lastActivity >= STALE_JOB_TIMEOUT_MINUTES * 60_000;
 +      if (!typedJob.github_run_id && !silentPastTimeout) {
          return NextResponse.json(
            {
@@ -2017,11 +2018,28 @@ index 98f894f82..4ff57ebee 100644
        githubCancelResult = await cancelWorkflowRun(typedJob.github_run_id);
        if (!githubCancelResult.success && githubCancelResult.status === 'not_cancellable') {
          // GitHub can report a run as queued while rejecting both cancel and
+@@ -157,6 +165,16 @@ export async function POST(request: NextRequest) {
+             status: 'not_started',
+             message: 'GitHub never started this workflow run',
+           };
++        } else if (silentPastTimeout && run?.status === 'completed' && run.conclusion && run.conclusion !== 'success') {
++          // HRM: a recorded run GitHub refused to start (for example over the
++          // Actions budget) is already completed and sends no callback, so give
++          // it the same release as a run that was never recorded. A successful
++          // run stays refused because its app may be in Intune.
++          githubCancelResult = {
++            success: false,
++            status: 'not_started',
++            message: 'This workflow run ended without reporting a result',
++          };
+         }
+       }
+       if (!githubCancelResult.success && githubCancelResult.status !== 'not_started') {
 diff --git a/app/api/package/cancel/route.sqlite.test.ts b/app/api/package/cancel/route.sqlite.test.ts
-index 8d2f810ab..a36d1dd75 100644
+index 8d2f810ab..0a465e21f 100644
 --- a/app/api/package/cancel/route.sqlite.test.ts
 +++ b/app/api/package/cancel/route.sqlite.test.ts
-@@ -132,6 +132,23 @@ describe('dismissal and cancellation with the SQLite adapter', () => {
+@@ -132,6 +132,39 @@ describe('dismissal and cancellation with the SQLite adapter', () => {
      expect((await sqliteDb.jobs.getById(job.id))?.status).toBe('cancelled');
      expect(createServerClient).not.toHaveBeenCalled();
    });
@@ -2042,6 +2060,22 @@ index 8d2f810ab..a36d1dd75 100644
 +    expect(await response.json()).toMatchObject({ retryable: true });
 +    expect((await sqliteDb.jobs.getById(job.id))?.status).toBe('packaging');
 +  });
++  for (const [conclusion, minutes, httpStatus, jobStatus] of [
++    ['failure', 76, 200, 'cancelled'],
++    ['failure', 74, 409, 'packaging'],
++    ['success', 76, 409, 'packaging'],
++  ] as const) {
++    it(`answers ${httpStatus} for a recorded run that ended in ${conclusion}, ${minutes} minutes after the last progress`, async () => {
++      const job = await create('packaging');
++      await sqliteDb.jobs.update(job.id, {
++        github_run_id: '44', updated_at: new Date(Date.now() - minutes * 60_000).toISOString(),
++      });
++      state.cancel.mockResolvedValue({ success: false, status: 'not_cancellable', message: 'Already completed' });
++      state.readRun.mockResolvedValue({ status: 'completed', conclusion });
++      expect((await call({ jobId: job.id })).status).toBe(httpStatus);
++      expect((await sqliteDb.jobs.getById(job.id))?.status).toBe(jobStatus);
++    });
++  }
    it('keeps a SQLite job unchanged when GitHub cannot confirm cancellation', async () => {
      const job = await create('queued');
      await sqliteDb.jobs.update(job.id, { github_run_id: '43' });
