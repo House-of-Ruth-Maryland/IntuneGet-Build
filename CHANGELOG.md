@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Let Cancel release a deployment whose recorded GitHub run failed or was refused,
+  once it has been inactive for 75 minutes. Before, Cancel refused it every time.
+  A run that finished successfully is still refused, because its app may be in Intune.
+- Title packaging runs `Package <jobId>` in the reference workflow, so the server can
+  record each run. Merge the matching IntuneGet-Workflows change after this release
+  is running, not before.
 - The daily Intune self-test skips deleted copies and checks a tracked app still in
   Intune. It reports skipped reads when none remain. An unreadable list or listed
   app still fails the test.
