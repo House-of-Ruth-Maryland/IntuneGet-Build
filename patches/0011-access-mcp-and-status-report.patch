@@ -1417,10 +1417,10 @@ index 000000000..16d191f93
 +});
 diff --git a/lib/hrm/__tests__/mcp-api.test.ts b/lib/hrm/__tests__/mcp-api.test.ts
 new file mode 100644
-index 000000000..1af067572
+index 000000000..f0efd5a22
 --- /dev/null
 +++ b/lib/hrm/__tests__/mcp-api.test.ts
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,329 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest';
 +const mocks = vi.hoisted(() => ({
 +  sqlite: false, jobs: vi.fn(), history: vi.fn(), updates: vi.fn(), policies: vi.fn(), status: vi.fn(),
@@ -1594,6 +1594,11 @@ index 000000000..1af067572
 +});
 +
 +describe('available updates', () => {
++  it('keeps useful labels and masks contacts and links', async () => {
++    const { clean } = await import('../mcp-api');
++    expect(clean('App @ Home 2@beta')).toBe('App @ Home 2@beta');
++    expect(clean('Group one@example.test https://example.test/path')).toBe('Group [email] [link]');
++  });
 +  it('reads tenant updates directly without relying on deployment authors and adds the policy', async () => {
 +    mocks.history.mockResolvedValue([
 +      { user_id: 'user-one', intune_tenant_id: TENANT, intune_app_id: APP, winget_id: 'Example.App', version: '1.0', deployed_at: '2026-10-01T00:00:00Z' },
@@ -1602,7 +1607,7 @@ index 000000000..1af067572
 +    ]);
 +    const row = (extra: Record<string, unknown>) => ({ tenant_id: TENANT, user_id: 'user-one', winget_id: 'Example.App', intune_app_id: APP, display_name: 'Example App', current_version: '1.0', latest_version: '1.1', dismissed_at: null, detected_at: '2026-11-03T07:30:00Z', updated_at: '2026-11-03T07:30:00Z', ...extra });
 +    mocks.updates.mockImplementation(async (user: string) => user === ''
-+      ? [row({}), row({ updated_at: '2026-11-01T00:00:00Z', latest_version: '1.05' })]
++      ? [row({ id: 'a', latest_version: '1.06' }), row({ id: 'b' }), row({ updated_at: '2026-11-01T00:00:00Z', latest_version: '1.05' })]
 +      : [row({ user_id: user, winget_id: 'Other.App', intune_app_id: APP2, display_name: 'Other App', current_version: '2.0', latest_version: '2.0' })]);
 +    mocks.policies.mockResolvedValue([{ tenant_id: TENANT, winget_id: 'Example.App', policy_type: 'auto_update', user_id: 'user-one' }, { tenant_id: OTHER_TENANT, winget_id: 'Other.App', policy_type: 'ignore' }]);
 +    mocks.status.mockResolvedValue({ reported: true, updateCheck: { result: 'success', at: '2026-11-03T07:30:00Z' } });
@@ -2522,10 +2527,10 @@ index 000000000..c7035ffec
 +}
 diff --git a/lib/hrm/mcp-api.ts b/lib/hrm/mcp-api.ts
 new file mode 100644
-index 000000000..0fc7827a0
+index 000000000..18a5dd6b9
 --- /dev/null
 +++ b/lib/hrm/mcp-api.ts
-@@ -0,0 +1,531 @@
+@@ -0,0 +1,534 @@
 +/**
 + * HRM patch 0055: the read-only API behind HRM's MCP server (contract: IntuneGet-Build docs/mcp-api.md).
 + *
@@ -2573,8 +2578,9 @@ index 000000000..0fc7827a0
 +export function clean(value: unknown, max = 200): string | null {
 +  if (typeof value !== 'string') return null;
 +  const text = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
-+  if (/[@]|https?:\/\//i.test(text)) return null;
-+  return text ? text.slice(0, max) : null;
++  const safe = text.replace(/https?:\/\/\S+/gi, '[link]')
++    .replace(/[^\s@<>]+@(?:[\p{L}\d-]+\.)+\p{L}{2,}/gu, '[email]');
++  return safe ? safe.slice(0, max) : null;
 +}
 +/** An ISO timestamp, or null for anything that isn't a time. */
 +export function isoTime(value: unknown): string | null {
@@ -2889,7 +2895,7 @@ index 000000000..0fc7827a0
 +    if (row.tenant_id !== ctx.tenantId) continue;
 +    const id = `${row.winget_id.toLowerCase()}|${row.intune_app_id.toLowerCase()}`;
 +    const seen = newest.get(id);
-+    if (!seen || row.updated_at > seen.updated_at) newest.set(id, row);
++    if (!seen || row.updated_at > seen.updated_at || (row.updated_at === seen.updated_at && row.id > seen.id)) newest.set(id, row);
 +  }
 +  const latestDeployment = new Map<string, UploadHistoryRecord>();
 +  for (const r of history) if (!latestDeployment.has(r.winget_id.toLowerCase())) latestDeployment.set(r.winget_id.toLowerCase(), r);
@@ -2912,7 +2918,9 @@ index 000000000..0fc7827a0
 +      detectedAt: isoTime(row.detected_at),
 +    }];
 +  }).sort((a, b) => a.appName.localeCompare(b.appName));
-+  return { updates, lastCheckedAt: server.reported ? isoTime(server.updateCheck?.at) : null };
++  // Keep the original version inside the server. Only the bounded display fields go on the wire.
++  const rawVersion = (winget: string, app: string) => newest.get(winget.toLowerCase() + '|' + app.toLowerCase())?.latest_version;
++  return { updates, rawVersion, lastCheckedAt: server.reported ? isoTime(server.updateCheck?.at) : null };
 +}
 +
 +export async function listUpdates(ctx: McpContext, query: URLSearchParams) {
@@ -3790,7 +3798,7 @@ index 000000000..fbef5f018
 +});
 diff --git a/lib/hrm/mcp-actions.ts b/lib/hrm/mcp-actions.ts
 new file mode 100644
-index 000000000..6ac3eda5d
+index 000000000..d066da307
 --- /dev/null
 +++ b/lib/hrm/mcp-actions.ts
 @@ -0,0 +1,248 @@
@@ -3908,12 +3916,12 @@ index 000000000..6ac3eda5d
 +        current: counts(row), retryAt, reason: !newest ? 'not_newest' : retryAt ? 'too_soon' : null };
 +    }
 +    case 'update-dismissed': {
-+      const { updates } = await allUpdates(ctx, new URLSearchParams('includeDismissed=true'));
++      const { updates, rawVersion } = await allUpdates(ctx, new URLSearchParams('includeDismissed=true'));
 +      const found = updates.find(u => u.intuneAppId?.toLowerCase() === app && u.wingetId?.toLowerCase() === target.wingetId!.toLowerCase());
 +      if (!found) return { target: { ...target, appName: 'Unavailable' }, current: { dismissed: null }, reason: 'no_update' };
 +      const { currentVersion, latestVersion, policy, dismissed, appName } = found;
 +      return { target: { ...target, appName }, current: { currentVersion, latestVersion, policy, dismissed },
-+        version: latestVersion ?? undefined, reason: !latestVersion ? 'no_update' : dismissed === target.dismissed ? 'no_change' : null };
++        version: rawVersion(target.wingetId!, app), reason: !latestVersion ? 'no_update' : dismissed === target.dismissed ? 'no_change' : null };
 +    }
 +    case 'update-check': {
 +      const { updates, lastCheckedAt } = await allUpdates(ctx, new URLSearchParams());
@@ -4044,10 +4052,10 @@ index 000000000..6ac3eda5d
 +}
 diff --git a/lib/hrm/__tests__/mcp-actions.test.ts b/lib/hrm/__tests__/mcp-actions.test.ts
 new file mode 100644
-index 000000000..1a1db52df
+index 000000000..d6e25d1ef
 --- /dev/null
 +++ b/lib/hrm/__tests__/mcp-actions.test.ts
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,182 @@
 +import { afterEach, beforeEach, beforeAll, describe, expect, it, vi } from 'vitest';
 +import { mkdtempSync, rmSync } from 'node:fs';
 +import { tmpdir } from 'node:os';
@@ -4215,8 +4223,13 @@ index 000000000..1a1db52df
 +    const insert = db.prepare("INSERT INTO update_check_results(id,user_id,tenant_id,winget_id,intune_app_id,display_name,current_version,latest_version) VALUES (?,?,?,'Example.App',?,'Example','1.0','2.0')");
 +    for (const user of ['a','b','c']) insert.run(user,user,user === 'c' ? 'other' : tenant,app);
 +    const p = await call('update-dismissed', dismiss);
-+    db.exec("UPDATE update_check_results SET latest_version='3.0'");
++    const longVersion = '3.0-' + 'x'.repeat(64) + '@beta';
++    db.prepare('UPDATE update_check_results SET latest_version=?').run(longVersion);
 +    expect((await call('update-dismissed', dismiss, p.confirmationToken)).code).toBe('state_changed');
++    const longPreview = await call('update-dismissed', dismiss);
++    expect(longPreview.current.latestVersion).toBe(longVersion.slice(0, 60));
++    db.prepare('UPDATE update_check_results SET latest_version=?').run(longVersion + '.1');
++    expect((await call('update-dismissed', dismiss, longPreview.confirmationToken)).code).toBe('state_changed');
 +    for (const dismissed of [true, false]) {
 +      const target = { ...dismiss, dismissed };
 +      const grant = await call('update-dismissed', target);

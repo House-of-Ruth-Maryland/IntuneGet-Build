@@ -14,7 +14,11 @@ in the private Worker repository.
 Only `POST /actions/{action}/{step}` can request a change. Use `preview` before `execute` for
 `update-check`, `check-installs`, `updates-paused` and `update-dismissed`. Actions default to off.
 A preview never authorizes a different person, target or action. It expires after five minutes.
-The version check refreshes available versions without starting updates. A pause leaves running work
+The version check refreshes available versions without starting updates.
+Staff checks return 409 while another check is running. A scheduled check waits up to 60 seconds,
+then runs its own version check with automatic starts. If still busy, it reports `checkDeferred`
+and continues the remaining tasks without marking version sync as corrected. Dismissals match
+the full stored version even when two releases have the same first 60 characters. A pause leaves running work
 alone. Dismissal affects everyone in the tenant and leaves the update policy alone.
 
 ## Paging and data times

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Scheduled version checks wait up to 60 seconds for a running check. If it is still running,
+  the other scheduled tasks continue. Staff see a message when a check is already running.
+- Match dismissals to the full version and use the row ID to break ties. Preserve the rest of a
+  label when masking an email address or link.
+
 - Add optional confirmed MCP actions for version checks, install counts, the automatic update pause
   and dismissal of one update. SQLite migration 31 adds the audit and lookup indexes. Actions default
   to off. Checks from Claude never start updates.
