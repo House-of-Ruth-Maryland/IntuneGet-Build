@@ -1544,7 +1544,7 @@ index dc8230402..17592ba5b 100644
      process.env.CRON_SECRET = 'secret';
      expect((await route.GET(request('other'))).status).toBe(401);
 diff --git a/app/api/cron/check-updates/route.ts b/app/api/cron/check-updates/route.ts
-index 78f714024..e9dd299b4 100644
+index 78f714024..0a2508d38 100644
 --- a/app/api/cron/check-updates/route.ts
 +++ b/app/api/cron/check-updates/route.ts
 @@ -1,3 +1,4 @@
@@ -1640,13 +1640,15 @@ index 78f714024..e9dd299b4 100644
  
        // Scheduled work enters the normal guarded resume path. The manual
        // trigger keeps its existing inline dispatch and default queue state.
-@@ -271,8 +282,29 @@ export async function GET(request: Request) {
+@@ -271,8 +282,31 @@ export async function GET(request: Request) {
    // packager. Schedule this route externally (see the self-hosting docs).
    if (isSqliteMode()) {
      try {
 -      const summary = await runSqliteUpdateCheck(getDatabase());
 -      return NextResponse.json({ success: true, mode: 'sqlite', ...summary });
 +      const { sqliteCustomReleases } = await import('@/lib/db/sqlite');
++      const { sqliteMcp } = await import('@/lib/db/sqlite');
++      sqliteMcp?.prune();
 +      const appInsights = await runSqliteAppInsightsCheck().catch(() => ({ checked: 0, errors: 1 }));
 +      const summary = await runSqliteUpdateCheck(getDatabase(), {
 +        customReleases: { store: sqliteCustomReleases },
@@ -1672,7 +1674,7 @@ index 78f714024..e9dd299b4 100644
      } catch (error) {
        return NextResponse.json(
          { error: error instanceof Error ? error.message : 'Update check failed' },
-@@ -373,8 +405,7 @@ export async function GET(request: Request) {
+@@ -373,8 +407,7 @@ export async function GET(request: Request) {
      const { data: filterPolicies, error: filterPoliciesError } = await fetchAllRows((afterId) => {
        const query = supabase
          .from('app_update_policies')
@@ -1682,7 +1684,7 @@ index 78f714024..e9dd299b4 100644
        return (afterId ? query.gt('id', afterId) : query).order('id').limit(PAGE_SIZE);
      });
  
-@@ -385,8 +416,8 @@ export async function GET(request: Request) {
+@@ -385,8 +418,8 @@ export async function GET(request: Request) {
      // Create lookup for ignored apps
      const ignoredApps = new Set<string>();
      const pinnedVersions = new Map<string, string>();
@@ -1693,7 +1695,7 @@ index 78f714024..e9dd299b4 100644
        if (policy.policy_type === 'ignore') {
          ignoredApps.add(key);
        } else if (policy.policy_type === 'pin_version' && policy.pinned_version) {
-@@ -503,12 +534,13 @@ export async function GET(request: Request) {
+@@ -503,12 +536,13 @@ export async function GET(request: Request) {
  
            // Check if this app is ignored
            const appKey = `${userId}:${tenantId}:${app.winget_id}`;
@@ -6633,7 +6635,7 @@ index 000000000..e9171e045
 +  return { ...query, action };
 +}
 diff --git a/lib/auto-update/__tests__/sqlite.test.ts b/lib/auto-update/__tests__/sqlite.test.ts
-index eebc25b5e..683b07aee 100644
+index eebc25b5e..fa6880f08 100644
 --- a/lib/auto-update/__tests__/sqlite.test.ts
 +++ b/lib/auto-update/__tests__/sqlite.test.ts
 @@ -1,3 +1,6 @@
@@ -6675,10 +6677,20 @@ index eebc25b5e..683b07aee 100644
  async function seedDeployment(db: Awaited<ReturnType<typeof load>>['db'], withPrior = true) {
    const policy = await db.updatePolicies.upsert({
      user_id: 'u1',
-@@ -110,6 +131,25 @@ async function seedDeployment(db: Awaited<ReturnType<typeof load>>['db'], withPr
+@@ -110,6 +131,35 @@ async function seedDeployment(db: Awaited<ReturnType<typeof load>>['db'], withPr
  }
  
  describe('sqlite auto-update check', () => {
++  it('serializes version-only checks with scheduled checks and never starts an eligible app', async () => {
++    const { db, runSqliteUpdateCheck } = await load();
++    await seedDeployment(db);
++    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
++    const manual = runSqliteUpdateCheck(db, { tenantId: 't1', runAutomaticUpdates: false });
++    await expect(runSqliteUpdateCheck(db)).rejects.toThrow('already running');
++    expect(await manual).toMatchObject({ available: 1, triggered: 0 });
++    expect(await db.jobs.getByTenantId('t1')).toEqual([]);
++    expect(getLatestInstallerInfoMock).not.toHaveBeenCalled();
++  });
 +  it.each(['u1', 'participant-02'])('starts the shared tenant policy for authorized caller %s without starting another tenant', async userId => {
 +    const { db, runSqliteUpdateCheck } = await load();
 +    const original = await seedDeployment(db);
@@ -6701,7 +6713,7 @@ index eebc25b5e..683b07aee 100644
    const versionRules = (version: string): DetectionRule[] => [{
      type: 'registry', keyPath: `HKEY_LOCAL_MACHINE\\${DEFAULT_REGISTRY_MARKER_PATH}\\Vendor_App`,
      valueName: 'Version', check32BitOn64System: false,
-@@ -351,6 +391,26 @@ describe('sqlite auto-update check', () => {
+@@ -351,6 +401,26 @@ describe('sqlite auto-update check', () => {
      expect(await db.updateCheckResults.list('u2', { includeDismissed: true })).toHaveLength(1);
    });
  
@@ -6728,7 +6740,7 @@ index eebc25b5e..683b07aee 100644
    it('records nothing when every deployed app is up to date', async () => {
      const { db, runSqliteUpdateCheck } = await load();
      await seedDeployment(db);
-@@ -428,3 +488,326 @@ it.each(['minor', 'major'] as const)('SQLite scope %s holds before history, jobs
+@@ -428,3 +498,326 @@ it.each(['minor', 'major'] as const)('SQLite scope %s holds before history, jobs
    expect(history).not.toHaveBeenCalled();
    expect(acquireGraphTokenMock).not.toHaveBeenCalled();
  });
@@ -7080,7 +7092,7 @@ index a266e0d18..24fde1240 100644
    const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
  
 diff --git a/lib/auto-update/sqlite.ts b/lib/auto-update/sqlite.ts
-index 9db764f3e..a9b8426b7 100644
+index 9db764f3e..02df78ae7 100644
 --- a/lib/auto-update/sqlite.ts
 +++ b/lib/auto-update/sqlite.ts
 @@ -18,6 +18,11 @@
@@ -7255,14 +7267,26 @@ index 9db764f3e..a9b8426b7 100644
          updated_at: now,
        });
  
-@@ -323,27 +405,71 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
-
+@@ -323,27 +405,82 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
+ 
  /**
   * Compare every recorded deployment with the catalog latest version, store the
 - * results, and trigger enabled auto_update policies.
 + * results, and optionally trigger enabled auto_update policies.
   */
- export async function runSqliteUpdateCheck(
+-export async function runSqliteUpdateCheck(
++// Next can bundle the three routes separately. Share one lock in the server process.
++const sharedChecks = globalThis as typeof globalThis & { hrmChecking?: boolean };
++export function updateCheckRunning() { return Boolean(sharedChecks.hrmChecking); }
++
++export async function runSqliteUpdateCheck(...args: Parameters<typeof performUpdateCheck>) {
++  if (sharedChecks.hrmChecking) throw new Error('Update check already running');
++  sharedChecks.hrmChecking = true;
++  try { return await performUpdateCheck(...args); }
++  finally { sharedChecks.hrmChecking = false; }
++}
++
++async function performUpdateCheck(
    db: DatabaseAdapter,
 -  options?: { userId?: string; now?: Date }
 +  options?: {
@@ -7336,7 +7360,7 @@ index 9db764f3e..a9b8426b7 100644
    const latestVersionByWinget = new Map(apps.map((app) => [app.winget_id, app.latest_version]));
  
    const keepByScope = new Map<string, Array<{ wingetId: string; intuneAppId: string }>>();
-@@ -356,9 +482,14 @@ export async function runSqliteUpdateCheck(
+@@ -356,9 +493,14 @@ export async function runSqliteUpdateCheck(
    for (const policy of policies) {
      // A user-scoped check (the on-demand refresh) must never clean another
      // user's scopes, so only their own policies seed the cleanup set.
@@ -7352,7 +7376,7 @@ index 9db764f3e..a9b8426b7 100644
  
    for (const deployment of newest.values()) {
      const tenantId = deployment.intune_tenant_id ?? '';
-@@ -366,7 +497,14 @@ export async function runSqliteUpdateCheck(
+@@ -366,7 +508,14 @@ export async function runSqliteUpdateCheck(
      allScopes.add(scopeKey);
  
      const latestVersion = latestVersionByWinget.get(deployment.winget_id);
@@ -7368,7 +7392,7 @@ index 9db764f3e..a9b8426b7 100644
      if (compareVersions(deployment.version, latestVersion) >= 0) continue;
  
      await db.updateCheckResults.upsert({
-@@ -389,6 +527,66 @@ export async function runSqliteUpdateCheck(
+@@ -389,6 +538,66 @@ export async function runSqliteUpdateCheck(
      keepByScope.set(scopeKey, keep);
    }
  
@@ -7435,7 +7459,7 @@ index 9db764f3e..a9b8426b7 100644
    // Clean every known scope. A scope whose apps are all up to date gets an empty
    // keep list, so its previously detected updates are removed.
    for (const scopeKey of allScopes) {
-@@ -396,12 +594,36 @@ export async function runSqliteUpdateCheck(
+@@ -396,12 +605,36 @@ export async function runSqliteUpdateCheck(
      await db.updateCheckResults.deleteMissing(userId, tenantId, keepByScope.get(scopeKey) ?? []);
    }
  
@@ -7472,7 +7496,7 @@ index 9db764f3e..a9b8426b7 100644
      if (!canAutoUpdate(policy)) continue;
  
      const latestVersion = latestVersionByWinget.get(policy.winget_id);
-@@ -409,14 +631,25 @@ export async function runSqliteUpdateCheck(
+@@ -409,14 +642,25 @@ export async function runSqliteUpdateCheck(
      if (policy.last_auto_update_version === latestVersion) continue;
      if (shouldSkipUpdate(policy, latestVersion)) continue;
  
@@ -7499,7 +7523,7 @@ index 9db764f3e..a9b8426b7 100644
  
      const config = policy.deployment_config as DeploymentConfig | null;
      const resolution = await getLatestInstallerInfo(
-@@ -429,6 +662,13 @@ export async function runSqliteUpdateCheck(
+@@ -429,6 +673,13 @@ export async function runSqliteUpdateCheck(
        skipped += 1;
        continue;
      }
@@ -7513,7 +7537,7 @@ index 9db764f3e..a9b8426b7 100644
  
      const result = await triggerSqliteAutoUpdate(db, policy, {
        sourceType: resolution.info.sourceType,
-@@ -450,13 +690,60 @@ export async function runSqliteUpdateCheck(
+@@ -450,13 +701,60 @@ export async function runSqliteUpdateCheck(
        installerSuccessCodes: resolution.info.installerSuccessCodes,
      });
  
@@ -9489,7 +9513,7 @@ index 000000000..0fa3a8215
 +}
 diff --git a/lib/hrm/update-schedule-store.ts b/lib/hrm/update-schedule-store.ts
 new file mode 100644
-index 000000000..71a16dd19
+index 000000000..6d4c87d88
 --- /dev/null
 +++ b/lib/hrm/update-schedule-store.ts
 @@ -0,0 +1,54 @@
@@ -9520,10 +9544,10 @@ index 000000000..71a16dd19
 +        .run(tenant, JSON.stringify(DEFAULT_SCHEDULE.days), paused ? 1 : 0, new Date().toISOString());
 +    },
 +    /** Current and future blackouts, soonest first. Past ones are not shown and are removed after 30 days. */
-+    blackouts(tenant: string, now = new Date()): UpdateBlackout[] {
++    blackouts(tenant: string, now = new Date(), prune = true): UpdateBlackout[] {
 +      const db = getDb();
 +      const today = marylandTime(now).date;
-+      db.prepare("DELETE FROM hrm_update_blackouts WHERE tenant_id = ? AND ends_on < date(?, '-30 days')").run(tenant, today);
++      if (prune) db.prepare("DELETE FROM hrm_update_blackouts WHERE tenant_id = ? AND ends_on < date(?, '-30 days')").run(tenant, today);
 +      return db.prepare('SELECT id, starts_on AS startsOn, ends_on AS endsOn, label FROM hrm_update_blackouts WHERE tenant_id = ? AND ends_on >= ? ORDER BY starts_on, ends_on LIMIT 50')
 +        .all(tenant, today) as UpdateBlackout[];
 +    },

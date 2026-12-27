@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add optional confirmed MCP actions for version checks, install counts, the automatic update pause
+  and dismissal of one update. SQLite migration 31 adds the audit and lookup indexes. Actions default
+  to off. Checks from Claude never start updates.
+- Page updates, pilots and failed installs. Show inventory freshness and manual version check status.
+  Keep schedule reads free of database writes. Share the install cooldown with Intune apps.
+
 - Let Cancel release a deployment whose recorded GitHub run failed or was refused,
   once it has been inactive for 75 minutes. Before, Cancel refused it every time.
   A run that finished successfully is still refused, because its app may be in Intune.

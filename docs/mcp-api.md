@@ -5,7 +5,28 @@ Cloudflare Worker). The Worker turns it into tools that Claude can call. This pa
 both sides follow. Code: `lib/hrm/mcp-api.ts`, `lib/hrm/mcp-auth.ts` and
 `app/api/hrm/mcp/[...path]/route.ts` in the patched tree. VM setup: CLAUDE.md, "MCP read API".
 
-All examples use fake data.
+All examples use fake data. The following GET rules apply to reads. The separate POST contract
+is in [MCP actions](https://github.com/House-of-Ruth-Maryland/hrm-intuneget-mcp/blob/main/docs/mcp-actions.md)
+in the private Worker repository.
+
+## Confirmed actions
+
+Only `POST /actions/{action}/{step}` can request a change. Use `preview` before `execute` for
+`update-check`, `check-installs`, `updates-paused` and `update-dismissed`. Actions default to off.
+A preview never authorizes a different person, target or action. It expires after five minutes.
+The version check refreshes available versions without starting updates. A pause leaves running work
+alone. Dismissal affects everyone in the tenant and leaves the update policy alone.
+
+## Paging and data times
+
+- `/apps` returns `fetchedAt`, the UTC start of the inventory snapshot. Reuse lasts at most one minute.
+- `/updates`, `/install-failures` and `/pilots` accept `limit` and a decimal `cursor`. Pass the returned
+  `nextCursor` unchanged with the same filters. A missing or null cursor ends the list. The page
+  defaults are 200, 25 and 100 respectively. Maximums are 200, 100 and 100. Pilots cover the latest
+  100 with active pilots first. Offsets can shift if the list changes.
+- `/version-checks` also returns `lastManualCheck` for the current server process. It is null before
+  the first MCP run. Otherwise it has `state` (running, ok or failed), UTC `startedAt` and UTC
+  `finishedAt` (null while running). The scheduled check time is independent.
 
 ## Rules for every endpoint
 
