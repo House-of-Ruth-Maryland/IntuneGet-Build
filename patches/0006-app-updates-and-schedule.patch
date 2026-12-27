@@ -1544,7 +1544,7 @@ index dc8230402..17592ba5b 100644
      process.env.CRON_SECRET = 'secret';
      expect((await route.GET(request('other'))).status).toBe(401);
 diff --git a/app/api/cron/check-updates/route.ts b/app/api/cron/check-updates/route.ts
-index 78f714024..e9dd299b4 100644
+index 78f714024..068b6387c 100644
 --- a/app/api/cron/check-updates/route.ts
 +++ b/app/api/cron/check-updates/route.ts
 @@ -1,3 +1,4 @@
@@ -1640,15 +1640,17 @@ index 78f714024..e9dd299b4 100644
  
        // Scheduled work enters the normal guarded resume path. The manual
        // trigger keeps its existing inline dispatch and default queue state.
-@@ -271,8 +282,29 @@ export async function GET(request: Request) {
+@@ -271,8 +282,31 @@ export async function GET(request: Request) {
    // packager. Schedule this route externally (see the self-hosting docs).
    if (isSqliteMode()) {
      try {
 -      const summary = await runSqliteUpdateCheck(getDatabase());
 -      return NextResponse.json({ success: true, mode: 'sqlite', ...summary });
-+      const { sqliteCustomReleases } = await import('@/lib/db/sqlite');
++      const { sqliteCustomReleases, sqliteMcp } = await import('@/lib/db/sqlite');
++      sqliteMcp?.prune();
 +      const appInsights = await runSqliteAppInsightsCheck().catch(() => ({ checked: 0, errors: 1 }));
 +      const summary = await runSqliteUpdateCheck(getDatabase(), {
++        scheduled: true,
 +        customReleases: { store: sqliteCustomReleases },
 +        // HRM patch 0023: skip copies deleted in Intune
 +        existingAppIds: listWin32AppIds,
@@ -1672,7 +1674,7 @@ index 78f714024..e9dd299b4 100644
      } catch (error) {
        return NextResponse.json(
          { error: error instanceof Error ? error.message : 'Update check failed' },
-@@ -373,8 +405,7 @@ export async function GET(request: Request) {
+@@ -373,8 +407,7 @@ export async function GET(request: Request) {
      const { data: filterPolicies, error: filterPoliciesError } = await fetchAllRows((afterId) => {
        const query = supabase
          .from('app_update_policies')
@@ -1682,7 +1684,7 @@ index 78f714024..e9dd299b4 100644
        return (afterId ? query.gt('id', afterId) : query).order('id').limit(PAGE_SIZE);
      });
  
-@@ -385,8 +416,8 @@ export async function GET(request: Request) {
+@@ -385,8 +418,8 @@ export async function GET(request: Request) {
      // Create lookup for ignored apps
      const ignoredApps = new Set<string>();
      const pinnedVersions = new Map<string, string>();
@@ -1693,7 +1695,7 @@ index 78f714024..e9dd299b4 100644
        if (policy.policy_type === 'ignore') {
          ignoredApps.add(key);
        } else if (policy.policy_type === 'pin_version' && policy.pinned_version) {
-@@ -503,12 +534,13 @@ export async function GET(request: Request) {
+@@ -503,12 +536,13 @@ export async function GET(request: Request) {
  
            // Check if this app is ignored
            const appKey = `${userId}:${tenantId}:${app.winget_id}`;
@@ -2544,20 +2546,75 @@ index 2196ce2c8..251f46f26 100644
      if (error) {
        return NextResponse.json(
 diff --git a/app/api/updates/refresh/route.sqlite.test.ts b/app/api/updates/refresh/route.sqlite.test.ts
-index 7df066342..8841ac0cc 100644
+index 7df066342..71bf334a8 100644
 --- a/app/api/updates/refresh/route.sqlite.test.ts
 +++ b/app/api/updates/refresh/route.sqlite.test.ts
-@@ -6,6 +6,9 @@ import { join } from 'node:path';
-
+@@ -6,12 +6,22 @@ import { join } from 'node:path';
+ 
  const parseAccessTokenMock = vi.hoisted(() => vi.fn());
  vi.mock('@/lib/auth-utils', () => ({ parseAccessToken: parseAccessTokenMock }));
 +const catalog = vi.hoisted(() => vi.fn());
 +vi.mock('@/lib/catalog', () => ({ getCatalogSource: () => ({ getAppsByWingetIds: catalog }) }));
 +vi.mock('@/lib/hrm/intune-app-ids', () => ({ listWin32AppIds: async () => new Set(['app-1']) }));
-
++
++vi.mock('@/lib/hrm/app-insights-check', async original => ({ ...await original<typeof import('@/lib/hrm/app-insights-check')>(), runSqliteAppInsightsCheck: async () => ({ checked: 1 }) }));
++vi.mock('@/lib/hrm/install-status-check', async original => ({ ...await original<typeof import('@/lib/hrm/install-status-check')>(), runSqliteInstallCheck: async () => ({ checked: 1 }) }));
++vi.mock('@/lib/hrm/paused-auto-update', async original => ({ ...await original<typeof import('@/lib/hrm/paused-auto-update')>(), alertPausedAutoUpdates: async () => ({ checked: 1 }) }));
++vi.mock('@/lib/hrm/rollback-readiness', async original => ({ ...await original<typeof import('@/lib/hrm/rollback-readiness')>(), runSqliteRollbackReadinessCheck: async () => ({ checked: 1 }) }));
++vi.mock('@/lib/hrm/old-copy-cleanup', async original => ({ ...await original<typeof import('@/lib/hrm/old-copy-cleanup')>(), runSqliteOldCopyCleanup: async () => ({ checked: 1 }) }));
+ 
  let tempDir: string;
  let route: typeof import('@/app/api/updates/refresh/route');
-@@ -50,7 +53,48 @@ describe('updates refresh route in SQLite mode', () => {
+ 
+ beforeEach(async () => {
+   vi.resetModules();
++  catalog.mockReset();
+   tempDir = mkdtempSync(join(tmpdir(), 'intuneget-refresh-'));
+   process.env.DATABASE_MODE = 'sqlite';
+   process.env.DATABASE_PATH = join(tempDir, 'app.db');
+@@ -36,6 +46,8 @@ afterEach(async () => {
+   delete process.env.DATABASE_MODE;
+   delete process.env.DATABASE_PATH;
+   delete process.env.PACKAGER_API_KEY;
++  vi.useRealTimers();
++  vi.unstubAllEnvs();
+ });
+ 
+ function request(body: unknown = {}): NextRequest {
+@@ -47,10 +59,81 @@ function request(body: unknown = {}): NextRequest {
+ }
+ 
+ describe('updates refresh route in SQLite mode', () => {
++  it.each([false, true])('keeps scheduled work after a staff overlap with actions off (timeout %s)', async timeout => {
++    vi.stubEnv('HRM_MCP_ACTIONS', '');
++    vi.stubEnv('CRON_SECRET', 'fixture');
++    const { sqliteDb } = await import('@/lib/db/sqlite');
++    const cron = await import('@/app/api/cron/check-updates/route');
++    await sqliteDb.uploadHistory.create({ id: 'history', user_id: 'u1', intune_tenant_id: 't1',
++      winget_id: 'Vendor.App', intune_app_id: 'app-1', display_name: 'App', version: '1.0.0' });
++    let release!: () => void;
++    const wait = new Promise<void>(resolve => { release = resolve; });
++    catalog.mockImplementationOnce(async () => { await wait; return []; }).mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.0.0' }]);
++    const first = route.POST(request());
++    await vi.waitFor(() => expect(catalog).toHaveBeenCalledOnce());
++    try {
++      const second = await route.POST(request());
++      expect(second.status).toBe(409);
++      expect(await second.json()).toMatchObject({ code: 'already_running', error: expect.stringContaining('already running') });
++      vi.useFakeTimers();
++      const result = cron.GET(new Request('https://example.test/api/cron/check-updates', { headers: { authorization: 'Bearer fixture' } }));
++      await vi.advanceTimersByTimeAsync(1);
++      if (timeout) await vi.advanceTimersByTimeAsync(61000);
++      else release();
++      const response = await result;
++      expect(response.status).toBe(200);
++      expect(await response.json()).toMatchObject({ success: true, installStatus: { checked: 1 },
++        pausedAutoUpdates: { checked: 1 }, rollbackReadiness: { checked: 1 }, oldCopies: { checked: 1 },
++        versionSyncCleared: !timeout, ...(timeout ? { checkDeferred: true } : {}) });
++      expect(catalog).toHaveBeenCalledTimes(timeout ? 1 : 2);
++    } finally { release(); await first; }
++  });
++
    it('runs the catalog check and returns the SQLite summary', async () => {
      const response = await route.POST(request());
      expect(response.status).toBe(200);
@@ -2605,35 +2662,37 @@ index 7df066342..8841ac0cc 100644
 +    expect(await sqliteDb.updateCheckResults.list('u2', { includeDismissed: true })).toHaveLength(0);
 +    expect(await sqliteDb.updateCheckResults.list('u3', { includeDismissed: true })).toHaveLength(1);
    });
-
+ 
    it('returns 401 without a token', async () => {
 diff --git a/app/api/updates/refresh/route.ts b/app/api/updates/refresh/route.ts
-index a983fe2eb..d4e42eb36 100644
+index a983fe2eb..a8c78613a 100644
 --- a/app/api/updates/refresh/route.ts
 +++ b/app/api/updates/refresh/route.ts
-@@ -8,6 +8,7 @@ import { parseVersion } from '@/lib/version-compare';
+@@ -7,7 +7,8 @@ import { after, NextRequest, NextResponse } from 'next/server';
+ import { parseVersion } from '@/lib/version-compare';
  import { createServerClient, isSupabaseServerConfigured } from '@/lib/supabase';
  import { getDatabase, isSqliteMode } from '@/lib/db';
- import { runSqliteUpdateCheck } from '@/lib/auto-update/sqlite';
+-import { runSqliteUpdateCheck } from '@/lib/auto-update/sqlite';
++import { runSqliteUpdateCheck, updateCheckRunning } from '@/lib/auto-update/sqlite';
 +import { listWin32AppIds } from '@/lib/hrm/intune-app-ids';
  import { parseAccessToken } from '@/lib/auth-utils';
  import { resolveTargetTenantId } from '@/lib/msp/tenant-resolution';
  import { GET as getLiveIntuneUpdates } from '@/app/api/intune/apps/updates/route';
 @@ -16,6 +17,7 @@ import type { AppUpdateInfo } from '@/types/inventory';
-
+ 
  interface RefreshRequestBody {
    tenant_id?: string;
 +  runAutomaticUpdates?: boolean;
  }
-
+ 
  // Calling the live route does not inherit its Vercel duration configuration.
-@@ -56,21 +58,38 @@ export async function POST(request: NextRequest) {
+@@ -56,21 +58,41 @@ export async function POST(request: NextRequest) {
      }
-
+ 
      const body = (await request.json().catch(() => ({}))) as RefreshRequestBody;
 -    const requestedTenantId = body.tenant_id?.trim() || null;
 +    const requestedTenantId = body?.tenant_id?.trim() || null;
-
+ 
      // Self-hosted SQLite: run the same catalog check as the cron. The live
      // Graph matching path needs the hosted consent plus the claimed and manual
      // mapping tables, which a self-hosted deployment does not have.
@@ -2645,6 +2704,9 @@ index a983fe2eb..d4e42eb36 100644
 +      // HRM patch 0020: "Check now" also looks for new GitHub releases of custom apps
 +      const { sqliteCustomReleases } = await import('@/lib/db/sqlite');
 +      const runAutomaticUpdates = body?.runAutomaticUpdates === true;
++      if (updateCheckRunning()) {
++        return NextResponse.json({ code: 'already_running', error: 'An update check is already running. Try again when it finishes.' }, { status: 409 });
++      }
 +      const summary = await runSqliteUpdateCheck(getDatabase(), {
 +        userId: user.userId,
 +        // HRM patch 0049: clean every user's stale rows in the caller's tenant, not only their own
@@ -2668,7 +2730,7 @@ index a983fe2eb..d4e42eb36 100644
          errors: summary.errors,
        });
      }
-@@ -134,7 +153,6 @@ export async function POST(request: NextRequest) {
+@@ -134,7 +156,6 @@ export async function POST(request: NextRequest) {
      const { data: priorRows } = await supabase
        .from('update_check_results')
        .select('winget_id, intune_app_id, latest_version, notified_at')
@@ -2676,7 +2738,7 @@ index a983fe2eb..d4e42eb36 100644
        .eq('tenant_id', tenantId);
      const priorMap = new Map<string, { latest_version: string; notified_at: string | null }>();
      (priorRows as Array<{ winget_id: string; intune_app_id: string; latest_version: string; notified_at: string | null }> | null)?.forEach(
-@@ -186,7 +204,6 @@ export async function POST(request: NextRequest) {
+@@ -186,7 +207,6 @@ export async function POST(request: NextRequest) {
      const { data: existingRows, error: existingRowsError } = await supabase
        .from('update_check_results')
        .select('id, winget_id, intune_app_id')
@@ -6349,7 +6411,7 @@ index f7d7e132e..17a4f2a9d 100644
    });
 
 diff --git a/hooks/use-updates.ts b/hooks/use-updates.ts
-index 8a64365b0..c0cdfc387 100644
+index 8a64365b0..b92d8e248 100644
 --- a/hooks/use-updates.ts
 +++ b/hooks/use-updates.ts
 @@ -2,6 +2,7 @@
@@ -6361,7 +6423,7 @@ index 8a64365b0..c0cdfc387 100644
    AvailableUpdate,
    AutoUpdateHistoryWithPolicy,
 @@ -19,6 +20,12 @@ export interface AvailableUpdatesResponse {
-
+ 
  export interface RefreshAvailableUpdatesResponse {
    success: boolean;
 +  ranAutomaticUpdates?: boolean;
@@ -6379,14 +6441,14 @@ index 8a64365b0..c0cdfc387 100644
    includeUnmanaged?: boolean;
 +  includeDeployments?: boolean;
  }
-
+ 
  export function buildAvailableUpdatesQueryParams(options: UseAvailableUpdatesOptions = {}): URLSearchParams {
 @@ -44,15 +52,27 @@ export function buildAvailableUpdatesQueryParams(options: UseAvailableUpdatesOpt
    if (options.criticalOnly) queryParams.set('critical_only', 'true');
    if (options.includeDismissed) queryParams.set('include_dismissed', 'true');
    if (options.includeUnmanaged) queryParams.set('include_unmanaged', 'true');
 +  if (options.includeDeployments) queryParams.set('include_deployments', 'true');
-
+ 
    return queryParams;
  }
  
@@ -6421,7 +6483,7 @@ index 8a64365b0..c0cdfc387 100644
 -        return { updates: [], count: 0, criticalCount: 0 };
 +        throw new Error('Not authenticated');
        }
-
+ 
        const url = queryString
 @@ -88,7 +109,9 @@ export function useAvailableUpdates(options: UseAvailableUpdatesOptions = {}) {
      },
@@ -6437,7 +6499,7 @@ index 8a64365b0..c0cdfc387 100644
 @@ -99,8 +122,8 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {})
    const { getAccessToken } = useMicrosoftAuth();
    const queryClient = useQueryClient();
-
+ 
 -  const mutation = useMutation<RefreshAvailableUpdatesResponse, Error, void>({
 -    mutationFn: async () => {
 +  const mutation = useMutation<RefreshAvailableUpdatesResponse, Error, { runAutomaticUpdates: boolean } | void>({
@@ -6445,16 +6507,20 @@ index 8a64365b0..c0cdfc387 100644
        const token = await getAccessToken();
        if (!token) {
          throw new Error('Not authenticated');
-@@ -114,6 +137,7 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {})
+@@ -114,31 +137,39 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {})
          },
          body: JSON.stringify({
            tenant_id: options.tenantId || undefined,
 +          runAutomaticUpdates: choice?.runAutomaticUpdates === true,
          }),
        });
-
-@@ -124,21 +148,27 @@ export function useRefreshAvailableUpdates(options: { tenantId?: string } = {})
-
+ 
+       if (!response.ok) {
+         const error = await response.json();
++        if (response.status === 409 && error.code === 'already_running') throw new Error('already_running');
+         throw new Error(error.error || 'Failed to refresh updates');
+       }
+ 
        return response.json();
      },
 -    onSuccess: () => {
@@ -6466,7 +6532,7 @@ index 8a64365b0..c0cdfc387 100644
 +      ]);
      },
    });
-
+ 
    return {
      refreshUpdates: mutation.mutateAsync,
      isRefreshing: mutation.isPending,
@@ -6474,7 +6540,7 @@ index 8a64365b0..c0cdfc387 100644
      error: mutation.error,
    };
  }
-
+ 
  export interface UseAutoUpdateHistoryOptions {
 +  enabled?: boolean;
    tenantId?: string;
@@ -6483,15 +6549,15 @@ index 8a64365b0..c0cdfc387 100644
    status?: string;
    limit?: number;
  }
-@@ -152,6 +182,7 @@ export function buildAutoUpdateHistoryQueryParams(
-
+@@ -152,6 +183,7 @@ export function buildAutoUpdateHistoryQueryParams(
+ 
    if (options.tenantId) queryParams.set('tenant_id', options.tenantId);
    if (options.wingetId) queryParams.set('winget_id', options.wingetId);
 +  if (options.search) queryParams.set('search', options.search);
    if (options.status) queryParams.set('status', options.status);
    queryParams.set('limit', limit.toString());
    queryParams.set('offset', offset.toString());
-@@ -177,14 +208,15 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
+@@ -177,14 +209,15 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
        'autoUpdateHistory',
        options.tenantId || null,
        options.wingetId || null,
@@ -6507,17 +6573,17 @@ index 8a64365b0..c0cdfc387 100644
 -        return { history: [], count: 0, hasMore: false };
 +        throw new Error('Not authenticated');
        }
-
+ 
        const queryParams = buildAutoUpdateHistoryQueryParams(
-@@ -195,6 +227,7 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
-
+@@ -195,6 +228,7 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
+ 
        const url = `/api/updates/history?${queryParams.toString()}`;
        const response = await fetch(url, {
 +        signal,
          headers: {
            Authorization: `Bearer ${token}`,
          },
-@@ -213,7 +246,7 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
+@@ -213,7 +247,7 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
        }
        return allPages.length * limit;
      },
@@ -6525,11 +6591,11 @@ index 8a64365b0..c0cdfc387 100644
 +    enabled: isAuthenticated && options.enabled !== false,
      staleTime: 1000 * 60, // 1 minute
    });
-
-@@ -237,9 +270,10 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
+ 
+@@ -237,9 +271,10 @@ export function useAutoUpdateHistory(options: UseAutoUpdateHistoryOptions = {})
    };
  }
-
+ 
 -/**
 - * Hook to trigger an update
 - */
@@ -6540,7 +6606,7 @@ index 8a64365b0..c0cdfc387 100644
  export function useTriggerUpdate() {
    const { getAccessToken } = useMicrosoftAuth();
    const queryClient = useQueryClient();
-@@ -258,32 +292,16 @@ export function useTriggerUpdate() {
+@@ -258,32 +293,16 @@ export function useTriggerUpdate() {
            Authorization: `Bearer ${token}`,
          },
          body: JSON.stringify(request),
@@ -6583,7 +6649,7 @@ index 8a64365b0..c0cdfc387 100644
        return parsed as TriggerUpdateResponse;
      },
      onSuccess: () => {
-@@ -401,14 +419,14 @@ export function useDismissUpdates() {
+@@ -401,14 +420,14 @@ export function useDismissUpdates() {
   * Hook to fetch all policies
   */
  export function useUpdatePolicies(tenantId?: string) {
@@ -6599,7 +6665,7 @@ index 8a64365b0..c0cdfc387 100644
 -        return { policies: [], count: 0 };
 +        throw new Error('Sign in again to load update policies.');
        }
-
+ 
        const queryParams = new URLSearchParams();
 diff --git a/hooks/useUpdateSchedule.ts b/hooks/useUpdateSchedule.ts
 new file mode 100644
@@ -6633,7 +6699,7 @@ index 000000000..e9171e045
 +  return { ...query, action };
 +}
 diff --git a/lib/auto-update/__tests__/sqlite.test.ts b/lib/auto-update/__tests__/sqlite.test.ts
-index eebc25b5e..683b07aee 100644
+index eebc25b5e..3c217d66b 100644
 --- a/lib/auto-update/__tests__/sqlite.test.ts
 +++ b/lib/auto-update/__tests__/sqlite.test.ts
 @@ -1,3 +1,6 @@
@@ -6675,10 +6741,25 @@ index eebc25b5e..683b07aee 100644
  async function seedDeployment(db: Awaited<ReturnType<typeof load>>['db'], withPrior = true) {
    const policy = await db.updatePolicies.upsert({
      user_id: 'u1',
-@@ -110,6 +131,25 @@ async function seedDeployment(db: Awaited<ReturnType<typeof load>>['db'], withPr
+@@ -110,6 +131,40 @@ async function seedDeployment(db: Awaited<ReturnType<typeof load>>['db'], withPr
  }
  
  describe('sqlite auto-update check', () => {
++  it.each(['staff', 'MCP'])('waits for a %s version check before starting due scheduled updates', async source => {
++    vi.stubEnv('HRM_MCP_ACTIONS', source === 'staff' ? '' : 'on');
++    const { db, runSqliteUpdateCheck } = await load();
++    await seedDeployment(db);
++    getAppsByWingetIdsMock.mockResolvedValue([{ winget_id: 'Vendor.App', latest_version: '1.1.0' }]);
++    getLatestInstallerInfoMock.mockResolvedValue(installerResolution());
++    const manual = runSqliteUpdateCheck(db, { tenantId: 't1', userId: source === 'staff' ? 'u1' : undefined, runAutomaticUpdates: false });
++    const scheduled = runSqliteUpdateCheck(db, { scheduled: true });
++    expect(await manual).toMatchObject({ available: 1, triggered: 0 });
++    expect(await db.jobs.getByTenantId('t1')).toEqual([]);
++    expect(getLatestInstallerInfoMock).not.toHaveBeenCalled();
++    expect(await scheduled).toMatchObject({ triggered: 1 });
++    expect(await db.jobs.getByTenantId('t1')).toHaveLength(1);
++    vi.unstubAllEnvs();
++  });
 +  it.each(['u1', 'participant-02'])('starts the shared tenant policy for authorized caller %s without starting another tenant', async userId => {
 +    const { db, runSqliteUpdateCheck } = await load();
 +    const original = await seedDeployment(db);
@@ -6701,7 +6782,7 @@ index eebc25b5e..683b07aee 100644
    const versionRules = (version: string): DetectionRule[] => [{
      type: 'registry', keyPath: `HKEY_LOCAL_MACHINE\\${DEFAULT_REGISTRY_MARKER_PATH}\\Vendor_App`,
      valueName: 'Version', check32BitOn64System: false,
-@@ -351,6 +391,26 @@ describe('sqlite auto-update check', () => {
+@@ -351,6 +406,26 @@ describe('sqlite auto-update check', () => {
      expect(await db.updateCheckResults.list('u2', { includeDismissed: true })).toHaveLength(1);
    });
  
@@ -6728,7 +6809,7 @@ index eebc25b5e..683b07aee 100644
    it('records nothing when every deployed app is up to date', async () => {
      const { db, runSqliteUpdateCheck } = await load();
      await seedDeployment(db);
-@@ -428,3 +488,326 @@ it.each(['minor', 'major'] as const)('SQLite scope %s holds before history, jobs
+@@ -428,3 +503,326 @@ it.each(['minor', 'major'] as const)('SQLite scope %s holds before history, jobs
    expect(history).not.toHaveBeenCalled();
    expect(acquireGraphTokenMock).not.toHaveBeenCalled();
  });
@@ -7080,7 +7161,7 @@ index a266e0d18..24fde1240 100644
    const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
  
 diff --git a/lib/auto-update/sqlite.ts b/lib/auto-update/sqlite.ts
-index 9db764f3e..a9b8426b7 100644
+index 9db764f3e..aeb1a504b 100644
 --- a/lib/auto-update/sqlite.ts
 +++ b/lib/auto-update/sqlite.ts
 @@ -18,6 +18,11 @@
@@ -7255,17 +7336,46 @@ index 9db764f3e..a9b8426b7 100644
          updated_at: now,
        });
  
-@@ -323,27 +405,71 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
-
+@@ -323,27 +405,99 @@ const scopeReason = !options?.bypassUpdateScope && autoUpdateScopeReason(policy.
+ 
  /**
   * Compare every recorded deployment with the catalog latest version, store the
 - * results, and trigger enabled auto_update policies.
 + * results, and optionally trigger enabled auto_update policies.
   */
- export async function runSqliteUpdateCheck(
+-export async function runSqliteUpdateCheck(
++// Next can bundle the three routes separately. Share one lock in the server process.
++const sharedChecks = globalThis as typeof globalThis & { hrmChecking?: Promise<void> };
++export function updateCheckRunning() { return Boolean(sharedChecks.hrmChecking); }
++
++export async function runSqliteUpdateCheck(...args: Parameters<typeof performUpdateCheck>) {
++  const deadline = Date.now() + 60_000;
++  while (sharedChecks.hrmChecking) {
++    if (!args[1]?.scheduled) throw new Error('Update check already running');
++    const remaining = deadline - Date.now();
++    if (remaining <= 0) {
++      // No catalog rebuild. Keep the saved rows and let cron continue its other checks.
++      return { available: 0, triggered: 0, skipped: 0, held: 0, errors: 0,
++        catalogUnavailable: true as const, checkDeferred: true };
++    }
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    try {
++      await Promise.race([sharedChecks.hrmChecking, new Promise<void>(resolve => {
++        timer = setTimeout(resolve, remaining);
++      })]);
++    } finally { clearTimeout(timer); }
++  }
++  let release!: () => void;
++  sharedChecks.hrmChecking = new Promise<void>(resolve => { release = resolve; });
++  try { return await performUpdateCheck(...args); }
++  finally { delete sharedChecks.hrmChecking; release(); }
++}
++
++async function performUpdateCheck(
    db: DatabaseAdapter,
 -  options?: { userId?: string; now?: Date }
 +  options?: {
++    scheduled?: boolean;
 +    userId?: string;
 +    // HRM patch 0049: check every user's apps in this tenant (App updates' Refresh), so a teammate's
 +    // stale row is cleaned too. Explicit tenant scope also shares automatic starts.
@@ -7336,7 +7446,7 @@ index 9db764f3e..a9b8426b7 100644
    const latestVersionByWinget = new Map(apps.map((app) => [app.winget_id, app.latest_version]));
  
    const keepByScope = new Map<string, Array<{ wingetId: string; intuneAppId: string }>>();
-@@ -356,9 +482,14 @@ export async function runSqliteUpdateCheck(
+@@ -356,9 +510,14 @@ export async function runSqliteUpdateCheck(
    for (const policy of policies) {
      // A user-scoped check (the on-demand refresh) must never clean another
      // user's scopes, so only their own policies seed the cleanup set.
@@ -7352,7 +7462,7 @@ index 9db764f3e..a9b8426b7 100644
  
    for (const deployment of newest.values()) {
      const tenantId = deployment.intune_tenant_id ?? '';
-@@ -366,7 +497,14 @@ export async function runSqliteUpdateCheck(
+@@ -366,7 +525,14 @@ export async function runSqliteUpdateCheck(
      allScopes.add(scopeKey);
  
      const latestVersion = latestVersionByWinget.get(deployment.winget_id);
@@ -7368,7 +7478,7 @@ index 9db764f3e..a9b8426b7 100644
      if (compareVersions(deployment.version, latestVersion) >= 0) continue;
  
      await db.updateCheckResults.upsert({
-@@ -389,6 +527,66 @@ export async function runSqliteUpdateCheck(
+@@ -389,6 +555,66 @@ export async function runSqliteUpdateCheck(
      keepByScope.set(scopeKey, keep);
    }
  
@@ -7435,7 +7545,7 @@ index 9db764f3e..a9b8426b7 100644
    // Clean every known scope. A scope whose apps are all up to date gets an empty
    // keep list, so its previously detected updates are removed.
    for (const scopeKey of allScopes) {
-@@ -396,12 +594,36 @@ export async function runSqliteUpdateCheck(
+@@ -396,12 +622,36 @@ export async function runSqliteUpdateCheck(
      await db.updateCheckResults.deleteMissing(userId, tenantId, keepByScope.get(scopeKey) ?? []);
    }
  
@@ -7472,7 +7582,7 @@ index 9db764f3e..a9b8426b7 100644
      if (!canAutoUpdate(policy)) continue;
  
      const latestVersion = latestVersionByWinget.get(policy.winget_id);
-@@ -409,14 +631,25 @@ export async function runSqliteUpdateCheck(
+@@ -409,14 +659,25 @@ export async function runSqliteUpdateCheck(
      if (policy.last_auto_update_version === latestVersion) continue;
      if (shouldSkipUpdate(policy, latestVersion)) continue;
  
@@ -7499,7 +7609,7 @@ index 9db764f3e..a9b8426b7 100644
  
      const config = policy.deployment_config as DeploymentConfig | null;
      const resolution = await getLatestInstallerInfo(
-@@ -429,6 +662,13 @@ export async function runSqliteUpdateCheck(
+@@ -429,6 +690,13 @@ export async function runSqliteUpdateCheck(
        skipped += 1;
        continue;
      }
@@ -7513,7 +7623,7 @@ index 9db764f3e..a9b8426b7 100644
  
      const result = await triggerSqliteAutoUpdate(db, policy, {
        sourceType: resolution.info.sourceType,
-@@ -450,13 +690,60 @@ export async function runSqliteUpdateCheck(
+@@ -450,13 +718,60 @@ export async function runSqliteUpdateCheck(
        installerSuccessCodes: resolution.info.installerSuccessCodes,
      });
  
@@ -9489,7 +9599,7 @@ index 000000000..0fa3a8215
 +}
 diff --git a/lib/hrm/update-schedule-store.ts b/lib/hrm/update-schedule-store.ts
 new file mode 100644
-index 000000000..71a16dd19
+index 000000000..6d4c87d88
 --- /dev/null
 +++ b/lib/hrm/update-schedule-store.ts
 @@ -0,0 +1,54 @@
@@ -9520,10 +9630,10 @@ index 000000000..71a16dd19
 +        .run(tenant, JSON.stringify(DEFAULT_SCHEDULE.days), paused ? 1 : 0, new Date().toISOString());
 +    },
 +    /** Current and future blackouts, soonest first. Past ones are not shown and are removed after 30 days. */
-+    blackouts(tenant: string, now = new Date()): UpdateBlackout[] {
++    blackouts(tenant: string, now = new Date(), prune = true): UpdateBlackout[] {
 +      const db = getDb();
 +      const today = marylandTime(now).date;
-+      db.prepare("DELETE FROM hrm_update_blackouts WHERE tenant_id = ? AND ends_on < date(?, '-30 days')").run(tenant, today);
++      if (prune) db.prepare("DELETE FROM hrm_update_blackouts WHERE tenant_id = ? AND ends_on < date(?, '-30 days')").run(tenant, today);
 +      return db.prepare('SELECT id, starts_on AS startsOn, ends_on AS endsOn, label FROM hrm_update_blackouts WHERE tenant_id = ? AND ends_on >= ? ORDER BY starts_on, ends_on LIMIT 50')
 +        .all(tenant, today) as UpdateBlackout[];
 +    },
@@ -10864,10 +10974,10 @@ index 000000000..2181bdb23
 +});
 diff --git a/components/hrm/PublisherCheck.test.ts b/components/hrm/PublisherCheck.test.ts
 new file mode 100644
-index 000000000..a9da1d6c7
+index 000000000..50dbc4e3f
 --- /dev/null
 +++ b/components/hrm/PublisherCheck.test.ts
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,110 @@
 +// @vitest-environment happy-dom
 +import { act, createElement, type ReactNode } from 'react';
 +import { createRoot, type Root } from 'react-dom/client';
@@ -10947,6 +11057,14 @@ index 000000000..a9da1d6c7
 +  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining(runAutomaticUpdates ? 'jobs created: 0' : 'did not start any automatic updates'));
 +});
 +
++it('shows the busy response instead of an uncertain result', async () => {
++  request.mockResolvedValueOnce(Response.json({ code: 'already_running' }, { status: 409 }));
++  await render();
++  await click('Check for app updates');
++  await click('Check only');
++  expect(toast.error).toHaveBeenCalledWith('An update check is already running. Try again when it finishes.');
++});
++
 +it('disables the header and any already-open choices', async () => {
 +  await render();
 +  await click('Check for app updates');
@@ -10972,10 +11090,10 @@ index 000000000..a9da1d6c7
 +});
 diff --git a/components/hrm/PublisherCheck.tsx b/components/hrm/PublisherCheck.tsx
 new file mode 100644
-index 000000000..efb42de35
+index 000000000..4f18a37ad
 --- /dev/null
 +++ b/components/hrm/PublisherCheck.tsx
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,77 @@
 +'use client';
 +
 +import { useState } from 'react';
@@ -11010,7 +11128,11 @@ index 000000000..efb42de35
 +      const message = publisherCheckMessage(result);
 +      if (result.errors || result.catalogUnavailable) toast.error(message);
 +      else toast.success(message);
-+    } catch {
++    } catch (error) {
++      if (error instanceof Error && error.message === 'already_running') {
++        toast.error('An update check is already running. Try again when it finishes.');
++        return;
++      }
 +      toast.error(runAutomaticUpdates
 +        ? 'Check unconfirmed. Updates may have started. Review Deployments before retrying.'
 +        : 'Could not confirm the check. Saved results may be out of date.');

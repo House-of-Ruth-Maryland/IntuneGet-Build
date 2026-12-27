@@ -430,7 +430,7 @@ index 000000000..e889fb294
 +}
 diff --git a/lib/db/hrm-upstream-upgrade.test.ts b/lib/db/hrm-upstream-upgrade.test.ts
 new file mode 100644
-index 000000000..a15bdaf46
+index 000000000..69237c6bd
 --- /dev/null
 +++ b/lib/db/hrm-upstream-upgrade.test.ts
 @@ -0,0 +1,24 @@
@@ -446,17 +446,17 @@ index 000000000..a15bdaf46
 +  db.prepare('INSERT INTO packaging_jobs(id,user_id,winget_id,version,display_name,installer_type,installer_url,status,package_config) VALUES(?,?,?,?,?,?,?,?,?)').run('job','fixture-user','Example.App','1.0','Example app','exe','https://example.test/app.exe','deployed',config);
 +  const before=db.prepare('SELECT * FROM app_update_policies').all();
 +  runSqliteMigrations(db);runSqliteMigrations(db);
-+  expect(db.pragma('user_version',{simple:true})).toBe(30);expect(db.prepare('SELECT * FROM app_update_policies').all()).toEqual(before);
++  expect(db.pragma('user_version',{simple:true})).toBe(31);expect(db.prepare('SELECT * FROM app_update_policies').all()).toEqual(before);
 +  expect(db.prepare('SELECT * FROM hrm_configuration_history').all()).toEqual([]);
 +  expect(db.prepare('SELECT package_config,callback_run_id FROM packaging_jobs WHERE id=?').get('job')).toEqual({package_config:config,callback_run_id:null});
 +  expect((db.pragma('table_info(hrm_installation_policies)') as {name:string}[]).some(row=>row.name==='restart_pilot_target')).toBe(true);
 + }finally{db.close()}
 +});
 +it('handles an existing plain upstream v0.8.6 version9 database without skipping HRM webhooks',()=>{
-+ const db=new Database(':memory:');try{seed(db,8);db.exec('ALTER TABLE packaging_jobs ADD COLUMN callback_run_id TEXT');db.pragma('user_version=9');runSqliteMigrations(db);expect(db.prepare("SELECT name FROM sqlite_master WHERE name='webhook_configurations'").get()).toBeTruthy();expect(db.pragma('user_version',{simple:true})).toBe(30)}finally{db.close()}
++ const db=new Database(':memory:');try{seed(db,8);db.exec('ALTER TABLE packaging_jobs ADD COLUMN callback_run_id TEXT');db.pragma('user_version=9');runSqliteMigrations(db);expect(db.prepare("SELECT name FROM sqlite_master WHERE name='webhook_configurations'").get()).toBeTruthy();expect(db.pragma('user_version',{simple:true})).toBe(31)}finally{db.close()}
 +});
 +it('creates the complete combined schema on a fresh installation',()=>{
-+ const db=new Database(':memory:');try{runSqliteMigrations(db);expect(db.pragma('user_version',{simple:true})).toBe(30);expect(db.prepare('SELECT callback_run_id FROM packaging_jobs').all()).toEqual([]);expect(db.prepare('SELECT restart_pilot_target FROM hrm_installation_policies').all()).toEqual([])}finally{db.close()}
++ const db=new Database(':memory:');try{runSqliteMigrations(db);expect(db.pragma('user_version',{simple:true})).toBe(31);expect(db.prepare('SELECT callback_run_id FROM packaging_jobs').all()).toEqual([]);expect(db.prepare('SELECT restart_pilot_target FROM hrm_installation_policies').all()).toEqual([])}finally{db.close()}
 +});
 diff --git a/lib/db/sqlite-auto-update.test.ts b/lib/db/sqlite-auto-update.test.ts
 index 40dd1b163..2a1550f67 100644
@@ -551,10 +551,10 @@ index cd20601e3..704e4b3dc 100644
      );
      db.close();
 diff --git a/lib/db/sqlite-migrations.ts b/lib/db/sqlite-migrations.ts
-index f598a05d4..9901ee547 100644
+index f598a05d4..4dc16206c 100644
 --- a/lib/db/sqlite-migrations.ts
 +++ b/lib/db/sqlite-migrations.ts
-@@ -308,9 +308,289 @@ export const MIGRATIONS: SqliteMigration[] = [
+@@ -308,9 +308,304 @@ export const MIGRATIONS: SqliteMigration[] = [
    },
    {
      version: 9,
@@ -842,10 +842,25 @@ index f598a05d4..9901ee547 100644
 +      CREATE INDEX IF NOT EXISTS hrm_configuration_recent ON hrm_configuration_history(tenant_id, id DESC);`);
 +    },
 +  },
++  {
++    version: 31,
++    name: 'MCP action audit and tenant lookups',
++    up: db => {
++      if ((db.pragma('table_info(upload_history)') as Array<{name:string}>).some(c => c.name === 'intune_tenant_id')) {
++        db.exec('CREATE INDEX IF NOT EXISTS hrm_mcp_history ON upload_history(intune_tenant_id, deployed_at DESC)');
++      }
++      db.exec(`CREATE TABLE IF NOT EXISTS hrm_mcp_audit (
++      id TEXT PRIMARY KEY, at TEXT NOT NULL, person TEXT NOT NULL, action TEXT NOT NULL,
++      step TEXT NOT NULL, target TEXT NOT NULL, result TEXT NOT NULL
++    );
++    CREATE INDEX IF NOT EXISTS hrm_mcp_rate ON hrm_mcp_audit(person, step, at);
++    CREATE INDEX IF NOT EXISTS hrm_mcp_updates ON update_check_results(tenant_id, lower(winget_id), lower(intune_app_id), updated_at DESC, id DESC);`);
++    },
++  },
  ];
-
+ 
  export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {
-@@ -325,6 +605,16 @@ export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {
+@@ -325,6 +620,16 @@ export function getSqliteSchemaVersion(db: BetterSqlite3.Database): number {
   */
  export function runSqliteMigrations(db: BetterSqlite3.Database): void {
    const currentVersion = getSqliteSchemaVersion(db);
@@ -863,7 +878,7 @@ index f598a05d4..9901ee547 100644
      (a, b) => a.version - b.version
    );
 diff --git a/lib/db/sqlite.ts b/lib/db/sqlite.ts
-index 5f548532d..76698c122 100644
+index 5f548532d..fb80aae7f 100644
 --- a/lib/db/sqlite.ts
 +++ b/lib/db/sqlite.ts
 @@ -1,10 +1,32 @@
@@ -916,7 +931,7 @@ index 5f548532d..76698c122 100644
  import { runSqliteMigrations } from './sqlite-migrations';
  import { INTUNE_APPROVAL_CHECKPOINT_STATUSES } from '@/lib/intune-approval';
  
-@@ -197,6 +222,215 @@ export const sqliteManualMappings = {
+@@ -197,6 +222,253 @@ export const sqliteManualMappings = {
    },
  };
  
@@ -1025,6 +1040,44 @@ index 5f548532d..76698c122 100644
 +  };
 +}
 +
++export const sqliteMcp = {
++  history(tenant: string) {
++    return getDb().prepare('SELECT * FROM upload_history WHERE intune_tenant_id = ? ORDER BY deployed_at DESC LIMIT 2000')
++      .all(tenant) as UploadHistoryRecord[];
++  },
++  copy(tenant: string, app: string) {
++    return getDb().prepare('SELECT display_name, version FROM upload_history WHERE intune_tenant_id = ? AND intune_app_id = ? COLLATE NOCASE ORDER BY deployed_at DESC LIMIT 1')
++      .get(tenant, app) as Pick<UploadHistoryRecord, 'display_name' | 'version'> | undefined;
++  },
++  activePilots(tenant: string) {
++    return (getDb().prepare("SELECT count(*) AS n FROM hrm_pilot_rollouts WHERE tenant_id = ? AND phase != 'complete'")
++      .get(tenant) as { n: number }).n;
++  },
++  running(tenant: string) {
++    return (getDb().prepare("SELECT count(*) AS n FROM packaging_jobs WHERE tenant_id = ? AND status IN ('queued','packaging','uploading')")
++      .get(tenant) as { n: number }).n;
++  },
++  begin(id: string, person: string, action: string, step: string, target: string, refusal?: string) {
++    const db = getDb();
++    return db.transaction(() => {
++      const now = Date.now();
++      const limit = step === 'preview' ? 30 : 10;
++      const first = !refusal && db.prepare(`SELECT at FROM hrm_mcp_audit WHERE person = ? AND step = ? AND at > ?
++        AND result NOT IN ('rate_limited','not_it_admin') ORDER BY at DESC LIMIT 1 OFFSET ?`)
++        .get(person, step, new Date(now - 3600000).toISOString(), limit - 1) as {at: string} | undefined;
++      db.prepare('INSERT INTO hrm_mcp_audit (id, at, person, action, step, target, result) VALUES (?,?,?,?,?,?,?)')
++        .run(id, new Date(now).toISOString(), person, action, step, target, refusal ?? (first ? 'rate_limited' : 'unavailable'));
++      return first ? new Date(Date.parse(first.at) + 3600000).toISOString() : null;
++    }).immediate();
++  },
++  finish(id: string, result: string) {
++    getDb().prepare('UPDATE hrm_mcp_audit SET result = ? WHERE id = ?').run(result, id);
++  },
++  prune() {
++    getDb().prepare("DELETE FROM hrm_mcp_audit WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 year')").run();
++  },
++};
++
 +export const sqlitePilotRollouts = createPilotStore(getDb);
 +export const sqliteUpdateSchedule = createUpdateScheduleStore(getDb);
 +export const sqliteConfigurationHistory = createConfigurationHistory(getDb);
@@ -1132,10 +1185,10 @@ index 5f548532d..76698c122 100644
  /** SQLite implementation of the database adapter. */
  export const sqliteDb: DatabaseAdapter = {
    customAppDefinitions: {
-@@ -247,17 +481,28 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -247,17 +519,28 @@ export const sqliteDb: DatabaseAdapter = {
        return row ? parseJobRow(row) : null;
      },
-
+ 
 +    async getVisibleByIds(tenantId, ids, userId) {
 +      if (!ids.length) return [];
 +      const stmt = getDb().prepare(`
@@ -1164,7 +1217,7 @@ index 5f548532d..76698c122 100644
            AND status = 'deployed' AND archived_at IS NULL${appFilter}
          ORDER BY completed_at DESC, created_at DESC, id DESC LIMIT 1
        `).get(...values) as Record<string, unknown> | undefined;
-@@ -278,6 +523,16 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -278,6 +561,16 @@ export const sqliteDb: DatabaseAdapter = {
        return rows.map(parseJobRow);
      },
  
@@ -1181,7 +1234,7 @@ index 5f548532d..76698c122 100644
      async getAnalyticsJobs(scope: AnalyticsJobScope): Promise<AnalyticsJob[]> {
        const key = scope.tenantId === undefined ? 'user_id' : 'tenant_id';
        const identity = scope.tenantId ?? scope.userId;
-@@ -291,16 +546,35 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -291,16 +584,35 @@ export const sqliteDb: DatabaseAdapter = {
        return rows;
      },
  
@@ -1221,8 +1274,8 @@ index 5f548532d..76698c122 100644
 +      const rows = stmt.all(...(filter?.params ?? [tenantId]), limit) as Record<string, unknown>[];
        return rows.map(parseJobRow);
      },
-
-@@ -647,6 +921,34 @@ export const sqliteDb: DatabaseAdapter = {
+ 
+@@ -647,6 +959,34 @@ export const sqliteDb: DatabaseAdapter = {
        return row ?? null;
      },
  
@@ -1257,7 +1310,7 @@ index 5f548532d..76698c122 100644
      async listAll(limit: number = 1000): Promise<UploadHistoryRecord[]> {
        const database = getDb();
        return database
-@@ -660,18 +962,18 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -660,18 +1000,18 @@ export const sqliteDb: DatabaseAdapter = {
        const database = getDb();
        const stmt = tenantId
          ? database.prepare(
@@ -1282,7 +1335,7 @@ index 5f548532d..76698c122 100644
        return row ? parsePolicyRow(row) : null;
      },
  
-@@ -679,9 +981,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -679,9 +1019,9 @@ export const sqliteDb: DatabaseAdapter = {
        const database = getDb();
        const row = database
          .prepare(
@@ -1294,7 +1347,7 @@ index 5f548532d..76698c122 100644
        return row ? parsePolicyRow(row) : null;
      },
  
-@@ -690,7 +992,7 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -690,7 +1030,7 @@ export const sqliteDb: DatabaseAdapter = {
        const rows = database
          .prepare('SELECT * FROM app_update_policies ORDER BY updated_at DESC')
          .all() as Record<string, unknown>[];
@@ -1303,7 +1356,7 @@ index 5f548532d..76698c122 100644
      },
  
      async upsert(
-@@ -743,31 +1045,31 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -743,31 +1083,31 @@ export const sqliteDb: DatabaseAdapter = {
        return parsePolicyRow(row);
      },
  
@@ -1343,7 +1396,7 @@ index 5f548532d..76698c122 100644
        return result.changes > 0;
      },
    },
-@@ -805,6 +1107,11 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -805,6 +1145,11 @@ export const sqliteDb: DatabaseAdapter = {
        return parseHistoryRow(row);
      },
  
@@ -1355,7 +1408,7 @@ index 5f548532d..76698c122 100644
      async update(id: string, data: Partial<AutoUpdateHistory>): Promise<AutoUpdateHistory | null> {
        const database = getDb();
        const { clause, values } = buildSetClause(data as Record<string, unknown>);
-@@ -827,17 +1134,17 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -827,17 +1172,17 @@ export const sqliteDb: DatabaseAdapter = {
  
      async list(userId: string, query: AutoUpdateHistoryQuery): Promise<AutoUpdateHistoryWithPolicy[]> {
        const database = getDb();
@@ -1379,7 +1432,7 @@ index 5f548532d..76698c122 100644
        if (query.status) {
          conditions.push('h.status = ?');
          values.push(query.status);
-@@ -848,12 +1155,14 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -848,12 +1193,14 @@ export const sqliteDb: DatabaseAdapter = {
            h.*,
            p.winget_id AS policy_winget_id,
            p.tenant_id AS policy_tenant_id,
@@ -1396,8 +1449,8 @@ index 5f548532d..76698c122 100644
 +        ORDER BY h.triggered_at DESC, h.id DESC
          LIMIT ? OFFSET ?
        `);
-
-@@ -874,6 +1183,13 @@ export const sqliteDb: DatabaseAdapter = {
+ 
+@@ -874,6 +1221,13 @@ export const sqliteDb: DatabaseAdapter = {
            tenant_id: row.policy_tenant_id as string,
          },
          display_name: (row.packaging_display_name as string | null) ?? undefined,
@@ -1411,7 +1464,7 @@ index 5f548532d..76698c122 100644
        }));
      },
  
-@@ -897,12 +1213,8 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -897,12 +1251,8 @@ export const sqliteDb: DatabaseAdapter = {
    updateCheckResults: {
      async list(userId: string, query: UpdateCheckQuery): Promise<UpdateCheckResult[]> {
        const database = getDb();
@@ -1426,7 +1479,7 @@ index 5f548532d..76698c122 100644
        if (!query.includeDismissed) {
          conditions.push('dismissed_at IS NULL');
        }
-@@ -911,9 +1223,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -911,9 +1261,9 @@ export const sqliteDb: DatabaseAdapter = {
        }
        const rows = database
          .prepare(
@@ -1438,7 +1491,7 @@ index 5f548532d..76698c122 100644
        return rows.map(parseCheckResultRow);
      },
  
-@@ -933,14 +1245,23 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -933,14 +1283,23 @@ export const sqliteDb: DatabaseAdapter = {
            `INSERT INTO update_check_results (
               id, user_id, tenant_id, winget_id, intune_app_id, display_name,
               current_version, latest_version, is_critical, is_managed, large_icon_type,
@@ -1464,7 +1517,7 @@ index 5f548532d..76698c122 100644
               updated_at = excluded.updated_at`
          )
          .run(
-@@ -959,7 +1280,8 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -959,7 +1318,8 @@ export const sqliteDb: DatabaseAdapter = {
            record.notified_at ?? null,
            record.dismissed_at ?? null,
            record.detected_at || now,
@@ -1472,18 +1525,28 @@ index 5f548532d..76698c122 100644
 +          record.updated_at || now,
 +          record.detected_at || now
          );
-
+ 
        const row = database
-@@ -971,7 +1293,7 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -971,7 +1331,17 @@ export const sqliteDb: DatabaseAdapter = {
        return parseCheckResultRow(row);
      },
  
 -    async setDismissed(ids: string[], userId: string, dismissedAt: string | null): Promise<number> {
++    async setTenantDismissed(tenant, winget, app, version, dismissedAt) {
++      // Compare and write in one statement. Older rows for the same app must stay hidden too.
++      return getDb().prepare(`UPDATE update_check_results SET dismissed_at = ?
++        WHERE tenant_id = ? AND lower(winget_id) = lower(?) AND lower(intune_app_id) = lower(?)
++        AND (SELECT latest_version FROM update_check_results WHERE tenant_id = ?
++          AND lower(winget_id) = lower(?) AND lower(intune_app_id) = lower(?)
++          ORDER BY updated_at DESC, id DESC LIMIT 1) = ?`)
++        .run(dismissedAt, tenant, winget, app, tenant, winget, app, version).changes;
++    },
++
 +    async setDismissed(ids: string[], userId: string, dismissedAt: string | null, tenantId?: string): Promise<number> {
        if (ids.length === 0) return 0;
        const database = getDb();
        const placeholders = ids.map(() => '?').join(', ');
-@@ -979,9 +1301,9 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -979,9 +1349,9 @@ export const sqliteDb: DatabaseAdapter = {
          .prepare(
            `UPDATE update_check_results
             SET dismissed_at = ?, updated_at = ?
@@ -1495,7 +1558,7 @@ index 5f548532d..76698c122 100644
        return result.changes;
      },
  
-@@ -1010,6 +1332,63 @@ export const sqliteDb: DatabaseAdapter = {
+@@ -1010,6 +1380,63 @@ export const sqliteDb: DatabaseAdapter = {
          .run(userId, tenantId, ...values);
        return result.changes;
      },
@@ -1559,7 +1622,7 @@ index 5f548532d..76698c122 100644
    },
  
    curatedLicenceAttestations: {
-@@ -1138,3 +1517,7 @@ export function closeSqliteDb(): void {
+@@ -1138,3 +1565,7 @@ export function closeSqliteDb(): void {
      db = null;
    }
  }
@@ -1568,7 +1631,7 @@ index 5f548532d..76698c122 100644
 +
 +export const sqliteStartupReports = createStartupReportStore(getDb);
 diff --git a/lib/db/supabase-adapter.ts b/lib/db/supabase-adapter.ts
-index 590493b95..f9732fe80 100644
+index 590493b95..700459e56 100644
 --- a/lib/db/supabase-adapter.ts
 +++ b/lib/db/supabase-adapter.ts
 @@ -1,3 +1,8 @@
@@ -1597,7 +1660,7 @@ index 590493b95..f9732fe80 100644
 @@ -120,9 +129,20 @@ function getUploadHistoryQuery(supabase: ReturnType<typeof createServerClient>):
    return supabase.from('upload_history') as unknown as UploadHistoryQueryBuilder;
  }
-
+ 
 +function attentionQuery(client: ReturnType<typeof createServerClient>, tenantId: string, criteria: ReturnType<typeof attentionCriteria>, head: boolean) {
 +  const query = client.from('packaging_jobs').select(head ? 'id' : '*', { count: 'exact', head })
 +    .eq('tenant_id', tenantId).is('archived_at', null).in('status', criteria.statuses);
@@ -1618,7 +1681,7 @@ index 590493b95..f9732fe80 100644
 @@ -191,14 +211,27 @@ export const supabaseDb: DatabaseAdapter = {
        return data;
      },
-
+ 
 +    async getVisibleByIds(tenantId, ids, userId) {
 +      // One malformed UUID would otherwise fail the whole Postgres query.
 +      const valid = ids.filter(id => GUID.test(id));
@@ -1956,11 +2019,19 @@ index 590493b95..f9732fe80 100644
      },
  
      async upsert(
-@@ -991,13 +1139,13 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -991,13 +1139,21 @@ export const supabaseDb: DatabaseAdapter = {
        return data as unknown as UpdateCheckResult;
      },
  
 -    async setDismissed(ids: string[], userId: string, dismissedAt: string | null): Promise<number> {
++    async setTenantDismissed(tenant, winget, app, version, dismissedAt) {
++      const { count, error } = await createServerClient().from('update_check_results')
++        .update({ dismissed_at: dismissedAt, updated_at: new Date().toISOString() }, { count: 'exact' })
++        .eq('tenant_id', tenant).eq('winget_id', winget).eq('intune_app_id', app).eq('latest_version', version);
++      if (error) throw error;
++      return count ?? 0;
++    },
++
 +    async setDismissed(ids: string[], userId: string, dismissedAt: string | null, tenantId?: string): Promise<number> {
        if (ids.length === 0) return 0;
        const supabase = createServerClient();
@@ -1972,7 +2043,7 @@ index 590493b95..f9732fe80 100644
          .in('id', ids);
        if (isError(error)) {
          console.error('Error dismissing update check results:', error);
-@@ -1037,6 +1185,63 @@ export const supabaseDb: DatabaseAdapter = {
+@@ -1037,6 +1193,63 @@ export const supabaseDb: DatabaseAdapter = {
        }
        return staleIds.length;
      },
@@ -2037,12 +2108,12 @@ index 590493b95..f9732fe80 100644
  
    curatedLicenceAttestations: {
 diff --git a/lib/db/types.ts b/lib/db/types.ts
-index 1f174cb21..620c84df3 100644
+index 1f174cb21..7bf0bdca7 100644
 --- a/lib/db/types.ts
 +++ b/lib/db/types.ts
 @@ -4,6 +4,7 @@
   */
-
+ 
  import type { Json } from '@/types/database';
 +import type { DeploymentAttention } from '@/lib/hrm/deployment-status';
  import type { CustomAppDefinition, SavedCustomAppDefinition } from '@/lib/custom-app-definitions';
@@ -2095,7 +2166,7 @@ index 1f174cb21..620c84df3 100644
 @@ -181,6 +205,10 @@ export interface UploadHistoryRecord {
  export type AnalyticsJob = Pick<PackagingJob, 'id' | 'user_id' | 'user_email' | 'status' | 'completed_at' | 'created_at' | 'winget_id' | 'display_name' | 'intune_app_url'>;
  export type AnalyticsJobScope = { userId: string; tenantId?: never } | { tenantId: string; userId?: never };
-
+ 
 +export const REPORT_JOB_FIELDS = ['id', 'user_email', 'winget_id', 'display_name', 'publisher', 'version',
 +  'architecture', 'installer_type', 'status', 'intune_app_id', 'error_message', 'created_at', 'completed_at'] as const;
 +export type ReportJob = Pick<PackagingJob, typeof REPORT_JOB_FIELDS[number]>;
@@ -2126,7 +2197,7 @@ index 1f174cb21..620c84df3 100644
 +
 +    /** Complete tenant deployment evidence, including dismissed jobs and old versions. */
 +    getDiscoveryJobs(tenantId: string): Promise<DiscoveryJobEvidence[]>;
-
+ 
      /** Failed and cancelled approval checkpoints include dismissed jobs and every user/version in the tenant. */
      getApprovalFailures(tenantId: string, wingetId: string,
 @@ -232,6 +267,9 @@ export interface DatabaseAdapter {
@@ -2165,7 +2236,7 @@ index 1f174cb21..620c84df3 100644
       */
      list(userId: string, query: UpdateCheckQuery): Promise<UpdateCheckResult[]>;
  
-@@ -326,9 +372,9 @@ export interface DatabaseAdapter {
+@@ -326,9 +372,10 @@ export interface DatabaseAdapter {
      ): Promise<UpdateCheckResult>;
  
      /**
@@ -2173,11 +2244,12 @@ index 1f174cb21..620c84df3 100644
 +     * Dismiss or restore updates in tenantId; omit tenantId only for internal author bookkeeping.
       */
 -    setDismissed(ids: string[], userId: string, dismissedAt: string | null): Promise<number>;
++    setTenantDismissed(tenant: string, winget: string, app: string, version: string, dismissedAt: string | null): Promise<number>;
 +    setDismissed(ids: string[], userId: string, dismissedAt: string | null, tenantId?: string): Promise<number>;
  
      /**
       * Delete detected updates for a user and tenant that are no longer current.
-@@ -338,21 +384,28 @@ export interface DatabaseAdapter {
+@@ -338,21 +385,28 @@ export interface DatabaseAdapter {
        tenantId: string,
        keep: Array<{ wingetId: string; intuneAppId: string }>
      ): Promise<number>;
@@ -2210,7 +2282,7 @@ index 1f174cb21..620c84df3 100644
       */
      getByKey(userId: string, tenantId: string, wingetId: string): Promise<AppUpdatePolicy | null>;
  
-@@ -370,14 +423,14 @@ export interface DatabaseAdapter {
+@@ -370,14 +424,14 @@ export interface DatabaseAdapter {
      ): Promise<AppUpdatePolicy>;
  
      /**
@@ -2229,7 +2301,7 @@ index 1f174cb21..620c84df3 100644
    };
  
    autoUpdateHistory: {
-@@ -394,6 +447,11 @@ export interface DatabaseAdapter {
+@@ -394,6 +448,11 @@ export interface DatabaseAdapter {
       */
      update(id: string, data: Partial<AutoUpdateHistory>): Promise<AutoUpdateHistory | null>;
  
@@ -2241,7 +2313,7 @@ index 1f174cb21..620c84df3 100644
      /**
       * List a user's history with the policy target and deployed app name,
       * newest first, honoring the optional filters and pagination.
-@@ -446,4 +504,14 @@ export interface DatabaseAdapter {
+@@ -446,4 +505,14 @@ export interface DatabaseAdapter {
        data: Partial<Pick<ClaimedAppRecord, 'status' | 'intune_app_id'>>
      ): Promise<ClaimedAppRecord | null>;
    };

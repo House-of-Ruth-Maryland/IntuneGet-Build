@@ -88,7 +88,7 @@ The rest is in HRM's private IT notes.
 - When a patch calls something new from a module that upstream tests mock with `vi.mock`, add it to
   that mock in the same patch.
 - **Migration numbers:** every HRM SQLite migration is in `lib/db/sqlite-migrations.ts`, which is in
-  `0003-database.patch` (HRM uses 9 to 26 today; upstream v0.8.5 goes up to 8). A new migration takes
+  `0003-database.patch` (HRM uses 9 to 31 today, with upstream v0.8.6 callback ownership at 28). A new migration takes
   the next number after the highest of both. Use `IF NOT EXISTS` so a table created by an earlier build is kept. If upstream reaches the
   same number, renumber the HRM migration above upstream's highest before building. The weekly check flags this.
 - **App mapping IDs:** `0002-self-hosted-fixes.patch` (was patch 0004) checks that every built-in app mapping resolves in WinGet. Run it on a
@@ -113,6 +113,12 @@ The report holds counts and states only: never add app names, staff names or ema
 names or error text to it. Setup is in HRM's private IT notes.
 
 ## MCP read API
+
+Patch 0011 also owns four optional POST actions. Keep the GET paths read only. Never enable actions
+by default. Use the private Worker repo's `docs/mcp-actions.md` for staging and rollback. Configure
+`MCP_PERSON_ACCESS_AUD` for the Worker app and confirm the tenant and admin group before setting
+`HRM_MCP_ACTIONS` to `on`. Require staging and David's approval for production. Preserve the
+one-process model for previews, check coordination and install throttling. Never cache membership.
 
 The read-only API's contract is `docs/mcp-api.md`; change it in the same PR as the patch and tell whoever keeps
 the Worker. Answers hold names, IDs, versions, counts, group names and codes only: never staff emails, user or tenant IDs,

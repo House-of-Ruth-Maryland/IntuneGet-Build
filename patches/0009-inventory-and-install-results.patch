@@ -4318,10 +4318,10 @@ index 000000000..17fc3cb5b
 +}
 diff --git a/lib/hrm/install-status-check.ts b/lib/hrm/install-status-check.ts
 new file mode 100644
-index 000000000..166adec26
+index 000000000..3aa069622
 --- /dev/null
 +++ b/lib/hrm/install-status-check.ts
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,63 @@
 +/**
 + * HRM patch 0019: the install-status step of the 3:30 AM update check (SQLite mode).
 + */
@@ -4370,7 +4370,13 @@ index 000000000..166adec26
 +}
 +
 +// Check now attempts per tenant and app, so a failing Intune read is not retried more than every 5 minutes.
-+const attempts = new Map<string, number>();
++const shared = globalThis as typeof globalThis & { hrmInstallAttempts?: Map<string, number> };
++const attempts = shared.hrmInstallAttempts ??= new Map<string, number>();
++
++export function installRetryAt(tenant: string, app: string, checked?: string) {
++  const last = Math.max(attempts.get(tenant + '|' + app.toLowerCase()) ?? 0, Date.parse(checked ?? '') || 0);
++  return last + CHECK_NOW_INTERVAL_MS > Date.now() ? new Date(last + CHECK_NOW_INTERVAL_MS).toISOString() : null;
++}
 +
 +/** Patch 0054: Check now in Inventory's Install results. Never sends alerts (see checkInstallStatusNow). */
 +export async function checkInstallsNow(tenantId: string, intuneAppId: string, now = new Date()): Promise<CheckNowResult> {

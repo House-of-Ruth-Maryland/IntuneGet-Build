@@ -385,10 +385,10 @@ index 000000000..1cb1973ae
 +}
 diff --git a/app/api/hrm/mcp/[...path]/route.test.ts b/app/api/hrm/mcp/[...path]/route.test.ts
 new file mode 100644
-index 000000000..281de18f0
+index 000000000..02c1306c3
 --- /dev/null
 +++ b/app/api/hrm/mcp/[...path]/route.test.ts
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,86 @@
 +import { NextRequest } from 'next/server';
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 +const mocks = vi.hoisted(() => ({ authorize: vi.fn(), handle: vi.fn() }));
@@ -465,18 +465,25 @@ index 000000000..281de18f0
 +    expect((await call(['apps'])).status).toBe(503);
 +  });
 +
-+  it('offers GET only', () => {
-+    expect(Object.keys(route).filter((name) => /^[A-Z]+$/.test(name))).toEqual(['GET']);
++  it('keeps read endpoints GET only even when the action route is present', async () => {
++    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'] as const) {
++      const req = new NextRequest('https://example.test/api/hrm/mcp/status', { method });
++      const response = await route[method](req, { params: Promise.resolve({ path: ['status'] }) });
++      expect(response.status).toBe(405);
++      expect(response.headers.get('cache-control')).toBe('no-store');
++    }
++    expect(mocks.handle).not.toHaveBeenCalled();
 +  });
 +});
 diff --git a/app/api/hrm/mcp/[...path]/route.ts b/app/api/hrm/mcp/[...path]/route.ts
 new file mode 100644
-index 000000000..f29ccd30c
+index 000000000..3fe4e385c
 --- /dev/null
 +++ b/app/api/hrm/mcp/[...path]/route.ts
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,68 @@
 +// HRM patch 0055: read-only API for HRM's MCP server (contract: IntuneGet-Build docs/mcp-api.md).
-+// GET only. Needs MCP_API_KEY and the MCP Worker's Cloudflare Access service token; anything else is an empty 401.
++// Reads use GET. Confirmed actions use POST. Needs MCP_API_KEY and the MCP Worker's Cloudflare Access service token; anything else is an empty 401.
++import { handleAction } from '@/lib/hrm/mcp-actions';
 +import { NextRequest, NextResponse } from 'next/server';
 +import { authorizeMcpRequest, requesterForLog } from '@/lib/hrm/mcp-auth';
 +import { handleMcpRequest, McpError, mcpEndpoint } from '@/lib/hrm/mcp-api';
@@ -488,11 +495,35 @@ index 000000000..f29ccd30c
 +const NO_STORE = { 'Cache-Control': 'no-store' };
 +const empty = (status: number) => new NextResponse(null, { status, headers: NO_STORE });
 +
-+export async function GET(request: NextRequest, { params }: { params: Promise<{ path?: string[] }> }) {
++type Context = { params: Promise<{ path?: string[] }> };
++
++async function dispatch(request: NextRequest, context: Context) {
++  const path = (await context.params).path ?? [];
++  if (path[0] !== 'actions') return request.method === 'GET' ? read(request, path) : empty(405);
++  const controller = new AbortController();
++  const unavailable = () => NextResponse.json({ code: 'unavailable' }, { status: 503, headers: NO_STORE });
++  const timer = setTimeout(() => controller.abort(), 15000);
++  const signal = AbortSignal.any([controller.signal, request.signal]);
++  try {
++    const run = async () => {
++      const config = await authorizeMcpRequest(request.headers);
++      if (!config) return empty(401);
++      signal.throwIfAborted();
++      return handleAction(request, path, config, signal);
++    };
++    return await Promise.race([run(), new Promise<Response>(resolve =>
++      signal.addEventListener('abort', () => resolve(unavailable()), { once: true }))]);
++  } catch { return unavailable(); }
++  finally { clearTimeout(timer); }
++}
++
++export { dispatch as GET, dispatch as POST, dispatch as PUT, dispatch as PATCH,
++  dispatch as DELETE, dispatch as HEAD, dispatch as OPTIONS };
++
++async function read(request: NextRequest, path: string[]) {
 +  try {
 +    const config = await authorizeMcpRequest(request.headers);
 +    if (!config) return empty(401);
-+    const path = (await params).path ?? [];
 +    const endpoint = mcpEndpoint(path);
 +    // Server log only: which endpoint and who asked. The requester is never returned.
 +    console.info(`[mcp-api] GET ${endpoint ?? 'unknown'} for ${requesterForLog(request.headers.get('x-hrm-requested-by'))}`);
@@ -1386,10 +1417,10 @@ index 000000000..16d191f93
 +});
 diff --git a/lib/hrm/__tests__/mcp-api.test.ts b/lib/hrm/__tests__/mcp-api.test.ts
 new file mode 100644
-index 000000000..beb8b79ce
+index 000000000..f0efd5a22
 --- /dev/null
 +++ b/lib/hrm/__tests__/mcp-api.test.ts
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,329 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest';
 +const mocks = vi.hoisted(() => ({
 +  sqlite: false, jobs: vi.fn(), history: vi.fn(), updates: vi.fn(), policies: vi.fn(), status: vi.fn(),
@@ -1405,7 +1436,8 @@ index 000000000..beb8b79ce
 +  }),
 +}));
 +vi.mock('@/lib/db/sqlite', () => ({
-+  sqliteInstallStatus: { listForTenant: mocks.installs },
++  sqliteMcp: { history: mocks.history },
++  sqliteInstallStatus: { get: async () => (await mocks.installs())[0] },
 +  sqliteRollbackReadiness: { get: mocks.readiness },
 +  sqliteRetirements: { active: mocks.retiring },
 +  sqlitePilotRollouts: { list: mocks.pilots },
@@ -1562,6 +1594,11 @@ index 000000000..beb8b79ce
 +});
 +
 +describe('available updates', () => {
++  it('keeps useful labels and masks contacts and links', async () => {
++    const { clean } = await import('../mcp-api');
++    expect(clean('App @ Home 2@beta')).toBe('App @ Home 2@beta');
++    expect(clean('Group one@example.test https://example.test/path')).toBe('Group [email] [link]');
++  });
 +  it('reads tenant updates directly without relying on deployment authors and adds the policy', async () => {
 +    mocks.history.mockResolvedValue([
 +      { user_id: 'user-one', intune_tenant_id: TENANT, intune_app_id: APP, winget_id: 'Example.App', version: '1.0', deployed_at: '2026-10-01T00:00:00Z' },
@@ -1570,7 +1607,7 @@ index 000000000..beb8b79ce
 +    ]);
 +    const row = (extra: Record<string, unknown>) => ({ tenant_id: TENANT, user_id: 'user-one', winget_id: 'Example.App', intune_app_id: APP, display_name: 'Example App', current_version: '1.0', latest_version: '1.1', dismissed_at: null, detected_at: '2026-11-03T07:30:00Z', updated_at: '2026-11-03T07:30:00Z', ...extra });
 +    mocks.updates.mockImplementation(async (user: string) => user === ''
-+      ? [row({}), row({ updated_at: '2026-11-01T00:00:00Z', latest_version: '1.05' })]
++      ? [row({ id: 'a', latest_version: '1.06' }), row({ id: 'b' }), row({ updated_at: '2026-11-01T00:00:00Z', latest_version: '1.05' })]
 +      : [row({ user_id: user, winget_id: 'Other.App', intune_app_id: APP2, display_name: 'Other App', current_version: '2.0', latest_version: '2.0' })]);
 +    mocks.policies.mockResolvedValue([{ tenant_id: TENANT, winget_id: 'Example.App', policy_type: 'auto_update', user_id: 'user-one' }, { tenant_id: OTHER_TENANT, winget_id: 'Other.App', policy_type: 'ignore' }]);
 +    mocks.status.mockResolvedValue({ reported: true, updateCheck: { result: 'success', at: '2026-11-03T07:30:00Z' } });
@@ -1580,7 +1617,7 @@ index 000000000..beb8b79ce
 +    noForbidden(view);
 +    expect(view).toEqual({
 +      updates: [{ appName: 'Example App', wingetId: 'Example.App', intuneAppId: APP, currentVersion: '1.0', latestVersion: '1.1', policy: 'auto_update', dismissed: false, detectedAt: '2026-11-03T07:30:00.000Z' }],
-+      lastCheckedAt: '2026-11-03T07:30:00.000Z',
++      nextCursor: null, lastCheckedAt: '2026-11-03T07:30:00.000Z',
 +    });
 +    await expect(listUpdates(ctx(), q('includeDismissed=yes'))).rejects.toBeInstanceOf(McpError);
 +  });
@@ -1611,7 +1648,7 @@ index 000000000..beb8b79ce
 +    const context = ctx({ fetchImpl: fetchImpl as typeof fetch, graphToken: async () => 'fake-token' });
 +    const all = await listApps(context, q());
 +    noForbidden(all);
-+    expect(all).toEqual({ total: 2, nextCursor: null, apps: [
++    expect(all).toEqual({ fetchedAt: ctx().now.toISOString(), total: 2, nextCursor: null, apps: [
 +      { intuneAppId: APP, displayName: 'Alpha App', version: '1.0', publisher: 'Example Publisher', wingetId: 'Example.Alpha', createdAt: '2026-01-01T00:00:00.000Z', modifiedAt: '2026-02-01T00:00:00.000Z' },
 +      expect.objectContaining({ intuneAppId: APP2, wingetId: null }),
 +    ] });
@@ -2490,10 +2527,10 @@ index 000000000..c7035ffec
 +}
 diff --git a/lib/hrm/mcp-api.ts b/lib/hrm/mcp-api.ts
 new file mode 100644
-index 000000000..53245ecdb
+index 000000000..18a5dd6b9
 --- /dev/null
 +++ b/lib/hrm/mcp-api.ts
-@@ -0,0 +1,509 @@
+@@ -0,0 +1,534 @@
 +/**
 + * HRM patch 0055: the read-only API behind HRM's MCP server (contract: IntuneGet-Build docs/mcp-api.md).
 + *
@@ -2514,7 +2551,7 @@ index 000000000..53245ecdb
 +import { effectiveCurrentVersion } from './deployed-version-sync';
 +import { readServerStatus, type ServerStatus } from './home';
 +import { installErrorGuidance, normalizeInstallCode } from './install-error-guidance';
-+import type { InstallError, InstallStatusRecord } from './install-status';
++import type { InstallError } from './install-status';
 +import { safeVersion } from './status-report';
 +import { DAY_NAMES, UPDATE_TIME_ZONE, updateWindowState } from './update-window';
 +import { nextVersionCheck } from './version-check';
@@ -2541,7 +2578,9 @@ index 000000000..53245ecdb
 +export function clean(value: unknown, max = 200): string | null {
 +  if (typeof value !== 'string') return null;
 +  const text = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
-+  return text ? text.slice(0, max) : null;
++  const safe = text.replace(/https?:\/\/\S+/gi, '[link]')
++    .replace(/[^\s@<>]+@(?:[\p{L}\d-]+\.)+\p{L}{2,}/gu, '[email]');
++  return safe ? safe.slice(0, max) : null;
 +}
 +/** An ISO timestamp, or null for anything that isn't a time. */
 +export function isoTime(value: unknown): string | null {
@@ -2573,7 +2612,7 @@ index 000000000..53245ecdb
 +function intParam(query: URLSearchParams, name: string, fallback: number, min: number, max: number): number {
 +  const raw = query.get(name);
 +  if (raw === null || raw === '') return fallback;
-+  if (!/^\d{1,4}$/.test(raw)) throw new McpError(400);
++  if (!/^\d{1,6}$/.test(raw)) throw new McpError(400);
 +  const n = Number(raw);
 +  if (n < min || n > max) throw new McpError(400);
 +  return n;
@@ -2658,12 +2697,13 @@ index 000000000..53245ecdb
 +  };
 +}
 +
-+export function installFailuresView(data: Awaited<ReturnType<typeof readTenantAttention>>, limit: number, now: Date) {
++export function installFailuresView(data: Awaited<ReturnType<typeof readTenantAttention>>, limit: number, now: Date, offset = 0) {
 +  const failing = data.installs
 +    .filter((a) => a.failed > 0 && !data.retiring.has(a.intune_app_id.toLowerCase()))
 +    .sort((a, b) => b.failed - a.failed);
 +  return {
-+    apps: failing.slice(0, limit).map((a) => ({
++    ...(offset + limit < failing.length ? { nextCursor: String(offset + limit) } : {}),
++    apps: failing.slice(offset, offset + limit).map((a) => ({
 +      appName: clean(a.display_name) ?? 'Unnamed app', intuneAppId: a.intune_app_id, failed: a.failed,
 +      checkedAt: isoTime(a.checked_at), topErrors: errorView(a.topErrors ?? [], 5),
 +    })),
@@ -2687,6 +2727,7 @@ index 000000000..53245ecdb
 +}
 +
 +async function tenantHistory(tenantId: string): Promise<UploadHistoryRecord[]> {
++  if (isSqliteMode()) return (await import('@/lib/db/sqlite')).sqliteMcp.history(tenantId);
 +  return (await getDatabase().uploadHistory.listAll(2000)).filter((r) => r.intune_tenant_id === tenantId);
 +}
 +function wingetIds(history: UploadHistoryRecord[]): Map<string, string> {
@@ -2744,10 +2785,12 @@ index 000000000..53245ecdb
 +  const cursorText = query.get('cursor') ?? '';
 +  if (cursorText && !/^\d{1,5}$/.test(cursorText)) throw new McpError(400);
 +  const offset = cursorText ? Number(cursorText) : 0;
-+  const apps = (await readInventory(ctx)).filter((a) => !search
++  const inventory = readInventory(ctx);
++  const fetchedAt = new Date(inventoryCache?.at ?? ctx.now.getTime()).toISOString();
++  const apps = (await inventory).filter((a) => !search
 +    || [a.displayName, a.publisher, a.wingetId].some((field) => field?.toLowerCase().includes(search)));
 +  const page = apps.slice(offset, offset + limit);
-+  return { apps: page, total: apps.length, nextCursor: offset + limit < apps.length ? String(offset + limit) : null };
++  return { fetchedAt, apps: page, total: apps.length, nextCursor: offset + limit < apps.length ? String(offset + limit) : null };
 +}
 +
 +const INTENTS = new Set(['required', 'available', 'availableWithoutEnrollment', 'uninstall']);
@@ -2818,8 +2861,7 @@ index 000000000..53245ecdb
 +        pilotGroupLabel: clean(rule.restartPilot?.groupName), explicitPilotRequired: rule.mode === 'restart',
 +        broadAutomaticUpdatesHeld: rule.mode === 'restart', scope: 'future_automatic_packages' };
 +    }
-+    const install = (await sqlite.sqliteInstallStatus.listForTenant(ctx.tenantId).catch(() => [] as InstallStatusRecord[]))
-+      .find((r) => r.intune_app_id.toLowerCase() === key);
++    const install = await sqlite.sqliteInstallStatus.get(ctx.tenantId, recorded?.intune_app_id ?? id).catch(() => null);
 +    if (install) {
 +      detail.installCounts = { installed: install.installed, failed: install.failed, pending: install.pending, notApplicable: install.notApplicable, checkedAt: isoTime(install.checked_at) };
 +      detail.topErrors = errorView(install.topErrors ?? [], 10);
@@ -2840,26 +2882,29 @@ index 000000000..53245ecdb
 +
 +// ---------- GET /updates ----------
 +
-+export async function listUpdates(ctx: McpContext, query: URLSearchParams) {
++export async function allUpdates(ctx: McpContext, query: URLSearchParams) {
 +  const includeDismissed = boolParam(query, 'includeDismissed');
 +  const db = getDatabase();
-+  const history = await tenantHistory(ctx.tenantId);
-+  const rows = await db.updateCheckResults.list('', { tenantId: ctx.tenantId, includeDismissed });
++  const [history, rows, policyRows, server] = await Promise.all([
++    tenantHistory(ctx.tenantId), db.updateCheckResults.list('', { tenantId: ctx.tenantId, includeDismissed }),
++    isSqliteMode() ? db.updatePolicies.list('', ctx.tenantId) : db.updatePolicies.listAll(),
++    readServerStatus(ctx.now),
++  ]);
 +  const newest = new Map<string, UpdateCheckResult>();
 +  for (const row of rows) {
 +    if (row.tenant_id !== ctx.tenantId) continue;
 +    const id = `${row.winget_id.toLowerCase()}|${row.intune_app_id.toLowerCase()}`;
 +    const seen = newest.get(id);
-+    if (!seen || row.updated_at > seen.updated_at) newest.set(id, row);
++    if (!seen || row.updated_at > seen.updated_at || (row.updated_at === seen.updated_at && row.id > seen.id)) newest.set(id, row);
 +  }
 +  const latestDeployment = new Map<string, UploadHistoryRecord>();
-+  for (const r of history) if (!latestDeployment.has(r.winget_id)) latestDeployment.set(r.winget_id, r);
++  for (const r of history) if (!latestDeployment.has(r.winget_id.toLowerCase())) latestDeployment.set(r.winget_id.toLowerCase(), r);
 +  const policies = new Map<string, string>();
-+  for (const policy of await db.updatePolicies.listAll().catch(() => [])) {
-+    if (policy.tenant_id === ctx.tenantId && !policies.has(policy.winget_id)) policies.set(policy.winget_id, policy.policy_type);
++  for (const policy of policyRows) {
++    if (policy.tenant_id === ctx.tenantId && !policies.has(policy.winget_id.toLowerCase())) policies.set(policy.winget_id.toLowerCase(), policy.policy_type);
 +  }
 +  const updates = [...newest.values()].flatMap((row) => {
-+    const current = effectiveCurrentVersion(row, latestDeployment.get(row.winget_id) ?? null);
++    const current = effectiveCurrentVersion(row, latestDeployment.get(row.winget_id.toLowerCase()) ?? null);
 +    if (current === 'Unknown' || compareVersions(current, row.latest_version) >= 0) return [];
 +    return [{
 +      appName: clean(row.display_name) ?? 'Unnamed app',
@@ -2867,14 +2912,27 @@ index 000000000..53245ecdb
 +      intuneAppId: GUID.test(row.intune_app_id) ? row.intune_app_id : null,
 +      currentVersion: clean(current, 60),
 +      latestVersion: clean(row.latest_version, 60),
-+      policy: policies.get(row.winget_id) ?? null,
++      policy: ['auto_update','notify','ignore','pin_version'].includes(policies.get(row.winget_id.toLowerCase()) ?? '')
++        ? policies.get(row.winget_id.toLowerCase()) : null,
 +      dismissed: Boolean(row.dismissed_at),
 +      detectedAt: isoTime(row.detected_at),
 +    }];
-+  }).sort((a, b) => a.appName.localeCompare(b.appName)).slice(0, 200);
-+  const server = await readServerStatus(ctx.now);
-+  return { updates, lastCheckedAt: server.reported ? isoTime(server.updateCheck?.at) : null };
++  }).sort((a, b) => a.appName.localeCompare(b.appName));
++  // Keep the original version inside the server. Only the bounded display fields go on the wire.
++  const rawVersion = (winget: string, app: string) => newest.get(winget.toLowerCase() + '|' + app.toLowerCase())?.latest_version;
++  return { updates, rawVersion, lastCheckedAt: server.reported ? isoTime(server.updateCheck?.at) : null };
 +}
++
++export async function listUpdates(ctx: McpContext, query: URLSearchParams) {
++  const limit = intParam(query, 'limit', 200, 1, 200);
++  const offset = intParam(query, 'cursor', 0, 0, 999999);
++  const { updates, lastCheckedAt } = await allUpdates(ctx, query);
++  return { updates: updates.slice(offset, offset + limit), lastCheckedAt,
++    nextCursor: offset + limit < updates.length ? String(offset + limit) : null };
++}
++
++export type ManualCheck = { state: 'running' | 'ok' | 'failed'; startedAt: string; finishedAt: string | null };
++export const manualChecks = new Map<string, ManualCheck>();
 +
 +// ---------- GET /update-schedule ----------
 +
@@ -2883,7 +2941,7 @@ index 000000000..53245ecdb
 +  if (!isSqliteMode()) return { supported: false, paused: false };
 +  const { sqliteUpdateSchedule: store } = await import('@/lib/db/sqlite');
 +  const schedule = store.get(ctx.tenantId);
-+  const blackouts = store.blackouts(ctx.tenantId, ctx.now);
++  const blackouts = store.blackouts(ctx.tenantId, ctx.now, false);
 +  const state = updateWindowState(schedule, blackouts, ctx.now);
 +  return {
 +    supported: true,
@@ -2901,7 +2959,7 @@ index 000000000..53245ecdb
 +/** Expected catalog discovery cadence, separate from publishing and device installation. */
 +export async function versionChecksView(ctx: McpContext) {
 +  const status=await readServerStatus(ctx.now);
-+  return { supported:isSqliteMode(), reported:status.reported,
++  return { lastManualCheck: manualChecks.get(ctx.tenantId) ?? null, supported:isSqliteMode(), reported:status.reported,
 +    timeZone:'America/New_York', dailyTimes:['03:30','15:30'],
 +    lastAttemptAt:status.reported?isoTime(status.updateCheck?.at):null,
 +    result:status.reported&&['success','failed'].includes(String(status.updateCheck?.result))?status.updateCheck?.result:null,
@@ -2952,11 +3010,15 @@ index 000000000..53245ecdb
 +
 +// ---------- GET /pilots ----------
 +
-+export async function listPilots(ctx: McpContext) {
++export async function listPilots(ctx: McpContext, query = new URLSearchParams()) {
 +  if (!isSqliteMode()) return { pilots: [] };
 +  const { sqlitePilotRollouts } = await import('@/lib/db/sqlite');
++  const pilots = sqlitePilotRollouts.list(ctx.tenantId);
++  const limit = intParam(query, 'limit', 100, 1, 100);
++  const offset = intParam(query, 'cursor', 0, 0, 999999);
 +  return {
-+    pilots: sqlitePilotRollouts.list(ctx.tenantId).slice(0, 100).map((p) => ({
++    nextCursor: offset + limit < pilots.length ? String(offset + limit) : null,
++    pilots: pilots.slice(offset, offset + limit).map((p) => ({
 +      pilotId: p.id,
 +      appName: clean(p.display_name) ?? 'Unnamed app',
 +      wingetId: clean(p.winget_id),
@@ -2997,18 +3059,18 @@ index 000000000..53245ecdb
 +    case 'jobs': return listJobs(ctx, query);
 +    case 'install-failures': {
 +      const limit = intParam(query, 'limit', 25, 1, 100);
-+      return installFailuresView(await readTenantAttention(ctx.tenantId), limit, ctx.now);
++      return installFailuresView(await readTenantAttention(ctx.tenantId), limit, ctx.now, intParam(query, 'cursor', 0, 0, 999999));
 +    }
-+    case 'pilots': return listPilots(ctx);
++    case 'pilots': return listPilots(ctx, query);
 +    default: throw new McpError(404);
 +  }
 +}
 diff --git a/lib/hrm/mcp-auth.ts b/lib/hrm/mcp-auth.ts
 new file mode 100644
-index 000000000..f785b3321
+index 000000000..95ad7f8c9
 --- /dev/null
 +++ b/lib/hrm/mcp-auth.ts
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,103 @@
 +/**
 + * HRM patch 0055: who may call the MCP read API (GET /api/hrm/mcp/*).
 + *
@@ -3093,6 +3155,24 @@ index 000000000..f785b3321
 +export function requesterForLog(value: string | null): string {
 +  const email = value?.trim() ?? '';
 +  return email.length <= 254 && EMAIL.test(email) ? email.toLowerCase() : 'unknown';
++}
++
++/** The service assertion and the signed-in person's assertion have distinct audiences. */
++export async function mcpPerson(headers: Headers, config: McpConfig, audience: string,
++  keys: JWTVerifyGetKey = teamKeys(config.teamDomain)): Promise<string | null> {
++  const assertion = headers.get('x-hrm-person-assertion');
++  if (!assertion || assertion.length > 8192 || audience === config.audience) return null;
++  try {
++    const { payload } = await jwtVerify(assertion, keys, {
++      issuer: 'https://' + config.teamDomain, audience, algorithms: ['RS256'],
++      requiredClaims: ['exp', 'iat'], clockTolerance: 30, maxTokenAge: '24h',
++    });
++    if (payload.type !== 'app' || 'common_name' in payload || typeof payload.email !== 'string' ||
++        payload.email !== payload.email.trim() || !payload.iat || Date.now() / 1000 - payload.iat > 86400) return null;
++    const email = requesterForLog(payload.email);
++    const by = headers.get('x-hrm-requested-by');
++    return email !== 'unknown' && (by === null || by.toLowerCase() === email) ? email : null;
++  } catch { return null; }
 +}
 diff --git a/lib/hrm/status-report-data.ts b/lib/hrm/status-report-data.ts
 new file mode 100644
@@ -3715,4 +3795,446 @@ index 000000000..fbef5f018
 +  await act(async () => root.render(createElement(OnboardingPage)));
 +  expect(readPostAuthRedirect()).toBe(destination);
 +  await act(async () => root.unmount());
++});
+diff --git a/lib/hrm/mcp-actions.ts b/lib/hrm/mcp-actions.ts
+new file mode 100644
+index 000000000..d066da307
+--- /dev/null
++++ b/lib/hrm/mcp-actions.ts
+@@ -0,0 +1,248 @@
++import { createHash, randomBytes, randomUUID } from 'node:crypto';
++import { z } from 'zod';
++import { isSqliteMode, getDatabase } from '@/lib/db';
++import { getServicePrincipalToken } from '@/lib/intune/graph-client';
++import { runSqliteUpdateCheck, updateCheckRunning } from '@/lib/auto-update/sqlite';
++import { adminAccessConfig } from './admin-access';
++import { mcpPerson, type McpConfig } from './mcp-auth';
++import { clean, isoTime, allUpdates, manualChecks } from './mcp-api';
++import { listWin32AppIds } from './intune-app-ids';
++import { checkInstallsNow, installRetryAt, newestCopyOf } from './install-status-check';
++import type { InstallStatusRecord } from './install-status';
++
++const id = z.string().regex(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i).toLowerCase();
++const schemas = {
++  'update-check': z.object({}),
++  'check-installs': z.object({ intuneAppId: id }),
++  'updates-paused': z.object({ paused: z.boolean() }),
++  'update-dismissed': z.object({ intuneAppId: id, dismissed: z.boolean(),
++    wingetId: z.string().max(200).regex(/^[a-z0-9][a-z0-9._+/:\-]*$/i) }),
++};
++type Action = keyof typeof schemas;
++type Target = { intuneAppId?: string; wingetId?: string; paused?: boolean; dismissed?: boolean };
++const tokenField = z.string().regex(/^[A-Za-z0-9_-]{32,128}$/);
++const headers = { 'Cache-Control': 'no-store' };
++const reply = (status: number, body?: unknown) => body === undefined
++  ? new Response(null, { status, headers }) : Response.json(body, { status, headers });
++const error = (status: number, code: string, retryAt?: string | null) =>
++  reply(status, { code, ...(retryAt ? { retryAt } : {}) });
++
++async function readBody(request: Request) {
++  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
++      !request.body || Number(request.headers.get('content-length')) > 4096) return null;
++  const reader = request.body.getReader();
++  const bytes = new Uint8Array(4096);
++  let length = 0;
++  try {
++    for (;;) {
++      const { done, value } = await reader.read();
++      if (done) return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length)));
++      if (length + value.length > bytes.length) { void reader.cancel(); return null; }
++      bytes.set(value, length);
++      length += value.length;
++    }
++  } catch { return null; }
++}
++
++// No membership cache. A token for the service cannot establish the person's identity.
++async function member(tenant: string, groups: string[], email: string, signal: AbortSignal) {
++  const token = await getServicePrincipalToken(tenant);
++  if (!token) throw new Error();
++  const literal = email.replaceAll("'", "''");
++  for (const group of groups) {
++    signal.throwIfAborted();
++    const url = new URL('https://graph.microsoft.com/v1.0/groups/' + group + '/transitiveMembers/microsoft.graph.user');
++    url.search = new URLSearchParams({ '$filter': "userPrincipalName eq '" + literal + "' or mail eq '" + literal + "'",
++      '$count': 'true', '$select': 'id' }).toString();
++    const res = await fetch(url, { cache: 'no-store', redirect: 'error', signal,
++      headers: { Authorization: 'Bearer ' + token, ConsistencyLevel: 'eventual' } });
++    if (!res.ok) throw new Error();
++    const count = (await res.json())['@odata.count'];
++    if (!Number.isSafeInteger(count) || count < 0) throw new Error();
++    if (count > 0) return true;
++  }
++  return false;
++}
++
++type Grant = { person: string; binding: string; version?: string; until: number };
++const grants = new Map<string, Grant>();
++const hash = (token: string) => createHash('sha256').update(token).digest('hex');
++function issue(person: string, binding: string, version?: string) {
++  const now = Date.now();
++  for (const [key, grant] of grants) if (grant.until <= now) grants.delete(key);
++  const mine = [...grants].filter(([, grant]) => grant.person === person);
++  if (mine.length >= 3) grants.delete(mine[0][0]);
++  if (grants.size >= 200) grants.delete(grants.keys().next().value!);
++  const confirmationToken = randomBytes(32).toString('base64url');
++  const until = now + 300000;
++  grants.set(hash(confirmationToken), { person, binding, version, until });
++  return { confirmationToken, expiresAt: new Date(until).toISOString() };
++}
++
++function counts(row: InstallStatusRecord | null) {
++  return { checkedAt: isoTime(row?.checked_at), installCounts: row
++    ? { installed: row.installed, failed: row.failed, pending: row.pending } : null };
++}
++
++type Snapshot = {
++  target?: Target & { appName?: string; version?: string | null };
++  current: object;
++  reason?: string | null;
++  retryAt?: string | null;
++  version?: string;
++};
++async function inspect(action: Action, target: Target, tenantId: string, signal: AbortSignal): Promise<Snapshot> {
++  const { sqliteMcp, sqliteInstallStatus, sqliteUpdateSchedule } = await import('@/lib/db/sqlite');
++  const ctx = { tenantId, signal, now: new Date() };
++  const app = target.intuneAppId!;
++  switch (action) {
++    case 'updates-paused': {
++      const paused = Boolean(sqliteUpdateSchedule.get(tenantId).paused);
++      return { target, current: { paused, runningJobs: sqliteMcp.running(tenantId),
++        activePilots: sqliteMcp.activePilots(tenantId) },
++        reason: paused === target.paused ? 'no_change' : null };
++    }
++    case 'check-installs': {
++      const copy = sqliteMcp.copy(tenantId, app);
++      if (!copy) return { current: {}, reason: 'not_found' };
++      const newest = await newestCopyOf(tenantId, app);
++      const row = newest ? await sqliteInstallStatus.get(tenantId, newest.intune_app_id) : null;
++      const retryAt = installRetryAt(tenantId, app, row?.checked_at);
++      return { target: { ...target, appName: clean(copy.display_name) ?? 'Unnamed app', version: clean(copy.version, 60) },
++        current: counts(row), retryAt, reason: !newest ? 'not_newest' : retryAt ? 'too_soon' : null };
++    }
++    case 'update-dismissed': {
++      const { updates, rawVersion } = await allUpdates(ctx, new URLSearchParams('includeDismissed=true'));
++      const found = updates.find(u => u.intuneAppId?.toLowerCase() === app && u.wingetId?.toLowerCase() === target.wingetId!.toLowerCase());
++      if (!found) return { target: { ...target, appName: 'Unavailable' }, current: { dismissed: null }, reason: 'no_update' };
++      const { currentVersion, latestVersion, policy, dismissed, appName } = found;
++      return { target: { ...target, appName }, current: { currentVersion, latestVersion, policy, dismissed },
++        version: rawVersion(target.wingetId!, app), reason: !latestVersion ? 'no_update' : dismissed === target.dismissed ? 'no_change' : null };
++    }
++    case 'update-check': {
++      const { updates, lastCheckedAt } = await allUpdates(ctx, new URLSearchParams());
++      const lastManualCheck = manualChecks.get(tenantId) ?? null;
++      const next = lastManualCheck ? Date.parse(lastManualCheck.startedAt) + 300000 : 0;
++      const reason = updateCheckRunning() ? 'already_running' : next > Date.now() ? 'too_soon' : null;
++      return { current: { availableCount: updates.length, lastScheduledCheckAt: lastCheckedAt, lastManualCheck },
++        reason, retryAt: reason === 'too_soon' ? new Date(next).toISOString() : null };
++    }
++  }
++}
++
++export async function handleAction(request: Request, path: string[], config: McpConfig, signal: AbortSignal) {
++  const audience = process.env.MCP_PERSON_ACCESS_AUD?.trim();
++  const admins = adminAccessConfig();
++  if (process.env.HRM_MCP_ACTIONS !== 'on' || !audience || audience.length < 16 || audience === config.audience || !admins)
++    return error(404, 'actions_off');
++  const action = path[1] as Action;
++  const step = path[2];
++  if (path.length !== 3 || !Object.hasOwn(schemas, action) || (step !== 'preview' && step !== 'execute')) return reply(404);
++  if (request.method !== 'POST') return reply(405);
++  const executing = step === 'execute';
++  const schema = schemas[action];
++  const parsed = (executing ? schema.extend({ confirmationToken: tokenField }) : schema).strict().safeParse(await readBody(request));
++  if (!parsed.success) return error(400, 'bad_request');
++  const { confirmationToken, ...target } = parsed.data as Target & { confirmationToken?: string };
++  const person = await mcpPerson(request.headers, config, audience);
++  if (!person) {
++    console.warn('[mcp-action] person_unverified', action, step);
++    return error(403, 'person_unverified');
++  }
++  const tenant = config.tenantId;
++  const label = target.wingetId ? target.wingetId + '|' + target.intuneAppId :
++    target.intuneAppId ?? (action === 'updates-paused' ? target.paused ? 'paused' : 'resumed' : 'tenant');
++  const binding = JSON.stringify([tenant, action, label.toLowerCase(), target.dismissed]);
++  const auditId = 'audit_' + randomUUID();
++  signal.throwIfAborted();
++  const groupSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
++  const allowed = await Promise.race([
++    member(tenant, admins.groupIds, person, groupSignal).catch(() => null),
++    new Promise<null>(resolve => groupSignal.addEventListener('abort', () => resolve(null), { once: true })),
++  ]);
++  const refusal = allowed === null ? 'unavailable' : !allowed ? 'not_it_admin' : undefined;
++  // SQLite is the only audited backend. Fail closed before issuing a grant elsewhere.
++  if (!isSqliteMode()) {
++    console.info('[mcp-action]', action, step, refusal ?? 'not_supported', 'for', person);
++    if (refusal) return error(allowed === null ? 503 : 403, refusal);
++    if (executing) return error(409, 'not_supported');
++    return reply(200, { action, allowed: false, reason: 'not_supported', current: {}, target: target.intuneAppId ? { ...target, appName: 'Unavailable' } : target,
++      retryAt: null, confirmationToken: null, expiresAt: null });
++  }
++  const { sqliteMcp, sqliteUpdateSchedule, sqliteCustomReleases } = await import('@/lib/db/sqlite');
++  let grant: Grant | undefined;
++  if (confirmationToken && !refusal) {
++    const key = hash(confirmationToken);
++    grant = grants.get(key);
++    grants.delete(key);
++  }
++  const retry = sqliteMcp.begin(auditId, person, action, step, label, refusal);
++  const finish = (result: string) => {
++    sqliteMcp.finish(auditId, result);
++    if (executing) console.info('[mcp-action] execute', action, result, 'for', person);
++  };
++  const deny = (code: string, status = 409, retryAt?: string | null) => {
++    finish(code);
++    return error(status, code, retryAt);
++  };
++  if (refusal) return deny(refusal, allowed === null ? 503 : 403);
++  if (retry) return deny('rate_limited', 429, retry);
++  if (executing && (!grant || grant.person !== person || grant.binding !== binding || grant.until <= Date.now()))
++    return deny('token_invalid');
++  try {
++    signal.throwIfAborted();
++    const { target: echo, current, reason, retryAt, version } = await inspect(action, target, tenant, signal);
++    signal.throwIfAborted();
++    if (grant && grant.until <= Date.now()) return deny('token_invalid');
++    if (executing && (version !== grant?.version || reason === 'not_newest' || reason === 'not_found')) return deny('state_changed');
++    if (reason === 'not_found') return deny(reason, 404);
++    if (!executing) {
++      finish(reason ?? 'allowed');
++      return reply(200, { action, target: echo, current, allowed: !reason, reason: reason ?? null, retryAt: retryAt ?? null,
++        ...(reason ? { confirmationToken: null, expiresAt: null } : issue(person, binding, version)) });
++    }
++    if (reason) return deny(reason, reason === 'too_soon' ? 429 : 409, retryAt);
++    let outcome: object;
++    switch (action) {
++      case 'update-check': {
++        const at = new Date().toISOString();
++        if (updateCheckRunning()) return deny('already_running');
++        const next = Date.parse(manualChecks.get(tenant)?.startedAt ?? '') + 300000;
++        if (next > Date.now()) return deny('too_soon', 429, new Date(next).toISOString());
++        finish('started');
++        manualChecks.set(tenant, { state: 'running', startedAt: at, finishedAt: null });
++        void runSqliteUpdateCheck(getDatabase(), { tenantId: tenant, runAutomaticUpdates: false,
++          customReleases: { store: sqliteCustomReleases }, existingAppIds: listWin32AppIds })
++          .then(result => !result.catalogUnavailable && !result.errors, () => false)
++          .then(ok => {
++            manualChecks.set(tenant, { state: ok ? 'ok' : 'failed', startedAt: at, finishedAt: new Date().toISOString() });
++            sqliteMcp.finish(auditId, ok ? 'done' : 'unavailable');
++          }).catch(() => console.warn('[mcp-action] audit unavailable'));
++        return reply(200, { action, result: 'started', auditId, at });
++      }
++      case 'check-installs': {
++        const result = await checkInstallsNow(tenant, target.intuneAppId!);
++        if (!result.ok) {
++          if (result.reason === 'not-newest') return deny('state_changed');
++          if (result.reason === 'too-soon') return deny('too_soon', 429, result.retryAt);
++          return deny('unavailable', 503);
++        }
++        outcome = counts(result.record);
++        break;
++      }
++      case 'updates-paused':
++        sqliteUpdateSchedule.setPaused(tenant, target.paused!);
++        outcome = { paused: target.paused };
++        break;
++      case 'update-dismissed': {
++        const changed = await getDatabase().updateCheckResults.setTenantDismissed(tenant, target.wingetId!,
++          target.intuneAppId!, version!, target.dismissed ? new Date().toISOString() : null);
++        if (!changed) return deny('state_changed');
++        outcome = { dismissed: target.dismissed };
++        break;
++      }
++    }
++    finish('done');
++    return reply(200, { action, result: 'done', auditId, at: new Date().toISOString(), outcome });
++  } catch { return deny('unavailable', 503); }
++}
+diff --git a/lib/hrm/__tests__/mcp-actions.test.ts b/lib/hrm/__tests__/mcp-actions.test.ts
+new file mode 100644
+index 000000000..d6e25d1ef
+--- /dev/null
++++ b/lib/hrm/__tests__/mcp-actions.test.ts
+@@ -0,0 +1,182 @@
++import { afterEach, beforeEach, beforeAll, describe, expect, it, vi } from 'vitest';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import Database from 'better-sqlite3';
++import { NextRequest } from 'next/server';
++import { generateKeyPair, SignJWT } from 'jose';
++import { POST } from '@/app/api/hrm/mcp/[...path]/route';
++import { sqliteDb, closeSqliteDb, sqliteUpdateSchedule, sqliteMcp } from '@/lib/db/sqlite';
++import { manualChecks } from '../mcp-api';
++import { checkInstallsNow } from '../install-status-check';
++
++const fake = vi.hoisted(() => ({ key: undefined as CryptoKey | undefined, check: vi.fn(), running: false }));
++vi.mock('jose', async original => ({ ...await original<typeof import('jose')>(), createRemoteJWKSet: () => async () => fake.key }));
++vi.mock('@/lib/db', () => ({ getDatabase: () => sqliteDb, isSqliteMode: () => true }));
++vi.mock('@/lib/intune/graph-client', () => ({ getServicePrincipalToken: async () => 'fake' }));
++vi.mock('@/lib/azure-app-credential', () => ({ acquireAppOnlyToken: async () => ({ ok: true, accessToken: 'fake' }) }));
++vi.mock('@/lib/auto-update/sqlite', () => ({ runSqliteUpdateCheck: fake.check, updateCheckRunning: () => fake.running }));
++vi.mock('../home', () => ({ readServerStatus: async () => ({ reported: false }) }));
++
++const tenant = '00000000-0000-4000-8000-000000000001';
++const app = '11111111-2222-4333-8444-555555555555';
++const team = 'example-team.cloudflareaccess.com';
++const audience = 'fake-person-audience';
++const service = 'fake-service-audience';
++const email = 'one@example.test';
++const key = 'k'.repeat(42);
++const pause = { paused: true };
++const dismiss = { wingetId: 'Example.App', intuneAppId: app, dismissed: true };
++let db: Database.Database, dir: string, signed: string, caller: string, privateKey: CryptoKey;
++let membership: number | null;
++function jwt(aud: string, claims: object, age = 0) {
++  return new SignJWT({ type: 'app', ...claims }).setProtectedHeader({ alg: 'RS256' })
++    .setAudience(aud).setIssuer('https://' + team).setIssuedAt(Math.floor(Date.now()/1000) - age)
++    .setExpirationTime('1h').sign(privateKey);
++}
++beforeAll(async () => {
++  const pair = await generateKeyPair('RS256');
++  privateKey = pair.privateKey;
++  fake.key = pair.publicKey;
++  signed = await jwt(audience, { email });
++  caller = await jwt(service, { common_name: 'fake-client' });
++});
++beforeEach(() => {
++  dir = mkdtempSync(join(tmpdir(), 'mcp-'));
++  for (const [name, value] of Object.entries({
++    DATABASE_PATH: join(dir, 'test.db'), HRM_MCP_ACTIONS: 'on', HRM_TENANT_ID: tenant, HRM_ADMIN_GROUP_IDS: app,
++    MCP_ACCESS_CLIENT_ID: 'fake-client', ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: service,
++    MCP_PERSON_ACCESS_AUD: audience, MCP_API_KEY: key,
++  })) vi.stubEnv(name, value);
++  sqliteMcp.prune();
++  db = new Database(process.env.DATABASE_PATH!);
++  membership = 1;
++  fake.running = false;
++  fake.check.mockReset().mockResolvedValue({ errors: 0 });
++  manualChecks.clear();
++  vi.stubGlobal('fetch', vi.fn(async (url: URL | string) => {
++    if (String(url).includes('/transitiveMembers/')) {
++      if (membership === null) throw new Error('private');
++      return Response.json({ '@odata.count': membership });
++    }
++    if (String(url).includes('retrieveDeviceAppInstallationStatusReport'))
++      return Response.json({ Schema: [{ Column: 'AppInstallState' }], Values: [['Installed']], TotalRowCount: 1 });
++    throw new Error('unexpected request');
++  }));
++});
++afterEach(() => {
++  db.close();
++  closeSqliteDb();
++  rmSync(dir, { recursive: true, force: true });
++  vi.unstubAllGlobals();
++  vi.unstubAllEnvs();
++  vi.useRealTimers();
++});
++
++async function call(action: string, body: object, token?: string, assertion = signed, extra = {}, method = 'POST') {
++  const path = ['actions', action, token ? 'execute' : 'preview'];
++  const req = new NextRequest('https://example.test/api/hrm/mcp/' + path.join('/'), {
++    method, headers: { authorization: 'Bearer ' + key, 'cf-access-jwt-assertion': caller,
++      'x-hrm-person-assertion': assertion, 'content-type': 'application/json', ...extra },
++    body: method === 'POST' ? JSON.stringify({ ...body, confirmationToken: token }) : undefined,
++  });
++  const response = await POST(req, { params: Promise.resolve({ path }) });
++  expect(response.headers.get('cache-control')).toBe('no-store');
++  const text = await response.text();
++  expect(text).not.toMatch(/@example|private|fake-client|deviceName|user_id|tenant_id/);
++  return { status: response.status, ...(text ? JSON.parse(text) : {}) };
++}
++const preview = () => call('updates-paused', pause);
++const audit = () => db.prepare('SELECT * FROM hrm_mcp_audit').all();
++describe('confirmed MCP actions', () => {
++  it('checks the caller before the flag, method, strict body and signed person', async () => {
++    vi.stubEnv('HRM_MCP_ACTIONS', '');
++    expect(await call('updates-paused', pause, undefined, signed, { authorization: '' })).toEqual({ status: 401 });
++    expect(await preview()).toEqual({ status: 404, code: 'actions_off' });
++    vi.stubEnv('HRM_MCP_ACTIONS', 'on');
++    expect((await call('other', {})).status).toBe(404);
++    expect((await call('updates-paused', {}, undefined, signed, {}, 'GET')).status).toBe(405);
++    for (const body of [{}, { paused: 1 }, { ...pause, extra: 1 }, { ...pause, extra: 'x'.repeat(4096) }])
++      expect((await call('updates-paused', body)).code).toBe('bad_request');
++    for (const assertion of ['', caller, await jwt(service, { email }), await jwt(audience, { email }, 90000),
++      await jwt(audience, { email, common_name: 'fake-client' }), await jwt(audience, { email, type: 'other' })])
++      expect((await call('updates-paused', pause, undefined, assertion)).code).toBe('person_unverified');
++    expect((await call('updates-paused', pause, undefined, signed, { 'x-hrm-requested-by': 'two@example.test' })).code).toBe('person_unverified');
++    expect(audit()).toHaveLength(0);
++  });
++  it('checks membership every time and audits Graph failure and denial', async () => {
++    const p = await preview();
++    membership = null;
++    expect((await preview()).code).toBe('unavailable');
++    membership = 0;
++    expect((await call('updates-paused', pause, p.confirmationToken)).code).toBe('not_it_admin');
++    expect(audit()).toHaveLength(3);
++    expect(JSON.stringify(audit())).not.toContain(p.confirmationToken);
++    expect(sqliteUpdateSchedule.get(tenant).paused).toBeFalsy();
++  });
++  it('consumes once, including swaps of person, action or target, and expires at five minutes', async () => {
++    vi.useFakeTimers({ toFake: ['Date'] });
++    const other = await jwt(audience, { email: 'two@example.test' });
++    for (const [action, target, person] of [['updates-paused', pause, other], ['updates-paused', { paused: false }, signed],
++      ['update-check', {}, signed]] as const) {
++      const token = (await preview()).confirmationToken;
++      expect((await call(action, target, token, person)).code).toBe('token_invalid');
++      expect((await call('updates-paused', pause, token)).code).toBe('token_invalid');
++    }
++    const expired = (await preview()).confirmationToken;
++    vi.setSystemTime(Date.now() + 300000);
++    expect((await call('updates-paused', pause, expired)).code).toBe('token_invalid');
++    const token = (await preview()).confirmationToken;
++    expect((await call('updates-paused', pause, token)).outcome).toEqual(pause);
++    expect((await call('updates-paused', pause, token)).code).toBe('token_invalid');
++    expect((await preview()).reason).toBe('no_change');
++    const resume = { paused: false };
++    const p = await call('updates-paused', resume);
++    expect((await call('updates-paused', resume, p.confirmationToken)).outcome).toEqual(resume);
++  });
++  it('evicts the oldest grant and limits previews and executes separately', async () => {
++    const first = await preview();
++    for (let i=1; i<30; i++) expect((await preview()).allowed).toBe(true);
++    expect(await preview()).toMatchObject({ status: 429, code: 'rate_limited', retryAt: expect.any(String) });
++    for (let i=0; i<10; i++) expect((await call('updates-paused', pause, first.confirmationToken)).code).toBe('token_invalid');
++    expect((await call('updates-paused', pause, first.confirmationToken)).status).toBe(429);
++    expect(audit()).toHaveLength(42);
++  });
++  it('refreshes only versions and reports completion, cooldown and in-flight checks', async () => {
++    fake.running = true;
++    expect((await call('update-check', {})).reason).toBe('already_running');
++    fake.running = false;
++    const p = await call('update-check', {});
++    expect((await call('update-check', {}, p.confirmationToken)).result).toBe('started');
++    expect(fake.check).toHaveBeenCalledWith(sqliteDb, expect.objectContaining({ tenantId: tenant, runAutomaticUpdates: false }));
++    expect(await call('update-check', {})).toMatchObject({ reason: 'too_soon', current: { lastManualCheck: { state: 'ok' } } });
++    expect(audit()[2]).toMatchObject({ result: 'done' });
++  });
++  it('saves counts only for the newest app and shares the install cooldown', async () => {
++    const target = { intuneAppId: app };
++    expect((await call('check-installs', target)).code).toBe('not_found');
++    db.prepare("INSERT INTO upload_history(id,user_id,winget_id,version,display_name,intune_app_id,intune_tenant_id) VALUES ('1','u','Example.App','1','Example',?,?)").run(app, tenant);
++    const p = await call('check-installs', target);
++    expect(await call('check-installs', target, p.confirmationToken)).toMatchObject({ outcome: { installCounts: { installed: 1 } } });
++    expect(await checkInstallsNow(tenant, app)).toMatchObject({ reason: 'too-soon' });
++    expect((await call('check-installs', target)).reason).toBe('too_soon');
++  });
++  it('checks the version again and dismisses and restores across authors in just this tenant', async () => {
++    const insert = db.prepare("INSERT INTO update_check_results(id,user_id,tenant_id,winget_id,intune_app_id,display_name,current_version,latest_version) VALUES (?,?,?,'Example.App',?,'Example','1.0','2.0')");
++    for (const user of ['a','b','c']) insert.run(user,user,user === 'c' ? 'other' : tenant,app);
++    const p = await call('update-dismissed', dismiss);
++    const longVersion = '3.0-' + 'x'.repeat(64) + '@beta';
++    db.prepare('UPDATE update_check_results SET latest_version=?').run(longVersion);
++    expect((await call('update-dismissed', dismiss, p.confirmationToken)).code).toBe('state_changed');
++    const longPreview = await call('update-dismissed', dismiss);
++    expect(longPreview.current.latestVersion).toBe(longVersion.slice(0, 60));
++    db.prepare('UPDATE update_check_results SET latest_version=?').run(longVersion + '.1');
++    expect((await call('update-dismissed', dismiss, longPreview.confirmationToken)).code).toBe('state_changed');
++    for (const dismissed of [true, false]) {
++      const target = { ...dismiss, dismissed };
++      const grant = await call('update-dismissed', target);
++      expect(await call('update-dismissed', target, grant.confirmationToken)).toMatchObject({ outcome: { dismissed } });
++      expect(db.prepare('SELECT user_id FROM update_check_results WHERE dismissed_at IS NOT NULL ORDER BY user_id').pluck().all()).toEqual(dismissed ? ['a','b'] : []);
++    }
++  });
 +});
